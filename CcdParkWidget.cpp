@@ -91,6 +91,7 @@ static const LabelDef kLabels[ST_COUNT] = {
     { L"NoData",     L"NO DATA",     160, 160, 160 },
 };
 static std::wstring g_labelText[ST_COUNT];   // effective texts ([Labels] of settings.ini, or default)
+static COLORREF     g_labelColor[ST_COUNT];  // effective colors ([Colors] of settings.ini, or default)
 
 enum Source { SRC_CPUSETS = 0, SRC_PDH = 1 };
 
@@ -253,10 +254,12 @@ static std::wstring ReadTextFile(const std::wstring& path, bool* utf16 = nullptr
 // non-ASCII text (labels) only in UTF-16, so the file is kept in UTF-16 LE: Notepad keeps that encoding, and a
 // file saved as UTF-8 or ANSI is converted back, content unchanged. Saved by hand, it is applied live.
 
+static const wchar_t kIniSignature[] = L"; CcdParkWidget settings.";   // first line of the help header
 static const wchar_t kIniHeader[] =
     L"; CcdParkWidget settings. Save this file: the widget applies the changes within a second.\r\n"
     L";\r\n"
     L"; [Labels]      text shown for each state. Empty = default text. Use \"quotes\" to keep leading/trailing spaces.\r\n"
+    L"; [Colors]      text color for each state, as #RRGGBB (red, green, blue). Empty = default color.\r\n"
     L"; HideOver      programs the widget hides behind when their window covers it, separated by ;\r\n"
     L";               e.g. vmconnect.exe;mstsc.exe for Hyper-V and Remote Desktop. Empty = never hide.\r\n"
     L"; ChipsetCheck, GpuCheck    0 turns the driver update checks off.\r\n"
@@ -283,16 +286,27 @@ static bool WriteUtf16File(const std::wstring& path, const std::wstring& text) {
 }
 
 // Creates settings.ini (with its help header) if it is missing or empty; converts it to UTF-16 LE if needed.
+// The help header is ours: added to a file that has none, and brought up to date when a newer version adds to it.
 static void PrepareIniFile() {
     if (GetFileAttributesW(g_iniPath.c_str()) == INVALID_FILE_ATTRIBUTES || IsEmptyFile(g_iniPath)) {
-        WriteUtf16File(g_iniPath, std::wstring(kIniHeader) + L"\r\n[Widget]\r\n\r\n[Labels]\r\n");
+        WriteUtf16File(g_iniPath, std::wstring(kIniHeader) + L"\r\n[Widget]\r\n\r\n[Labels]\r\n\r\n[Colors]\r\n");
         return;
     }
     bool utf16 = false;
-    std::wstring text = ReadTextFile(g_iniPath, &utf16);
-    if (utf16 || text.empty()) return;                                        // fine, or unreadable right now
-    if (text[0] != L';') text = std::wstring(kIniHeader) + L"\r\n" + text;    // older file: add the help header
-    WriteUtf16File(g_iniPath, text);
+    const std::wstring text = ReadTextFile(g_iniPath, &utf16);
+    if (text.empty()) return;                                   // unreadable right now
+    std::wstring fixed = text;
+    if (fixed.rfind(kIniSignature, 0) == 0) {                   // our header: the leading ';' lines
+        size_t end = 0;
+        while (end < fixed.size() && fixed[end] == L';') {
+            const size_t eol = fixed.find(L'\n', end);
+            end = eol == std::wstring::npos ? fixed.size() : eol + 1;
+        }
+        fixed = kIniHeader + fixed.substr(end);
+    } else if (fixed[0] != L';') {                               // older file without a header
+        fixed = std::wstring(kIniHeader) + L"\r\n" + fixed;
+    }
+    if (!utf16 || fixed != text) WriteUtf16File(g_iniPath, fixed);
 }
 
 // Older versions kept the labels in labels.ini: they are copied once into [Labels], then labels.ini is renamed
@@ -334,12 +348,38 @@ static void LoadLabels() {
     }
 }
 
+// "#RRGGBB" (the # is optional) -> color. false if the value is not such a color.
+static bool ParseColor(const std::wstring& s, COLORREF& out) {
+    std::wstring v = Trim(s);
+    if (!v.empty() && v[0] == L'#') v.erase(0, 1);
+    if (v.size() != 6 || v.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) return false;
+    const unsigned long n = wcstoul(v.c_str(), nullptr, 16);
+    out = RGB((n >> 16) & 0xFF, (n >> 8) & 0xFF, n & 0xFF);
+    return true;
+}
+
+// [Colors]: missing keys are added with the default color. An empty or invalid value means the default color.
+static void LoadColors() {
+    for (int i = 0; i < ST_COUNT; ++i) {
+        const LabelDef& d = kLabels[i];
+        wchar_t buf[64];
+        GetPrivateProfileStringW(L"Colors", d.key, L"\x01", buf, ARRAYSIZE(buf), g_iniPath.c_str());
+        if (wcscmp(buf, L"\x01") == 0) {
+            wchar_t hex[8];
+            swprintf_s(hex, L"#%02X%02X%02X", d.r, d.g, d.b);
+            WritePrivateProfileStringW(L"Colors", d.key, hex, g_iniPath.c_str());
+        }
+        if (!ParseColor(buf, g_labelColor[i])) g_labelColor[i] = RGB(d.r, d.g, d.b);
+    }
+}
+
 // Reads settings.ini: at start, and again whenever the file is saved by hand.
 static void LoadConfig() {
     PrepareIniFile();
     MigrateOldLabels();
     LoadSettings();
     LoadLabels();
+    LoadColors();
     FileStamp(g_iniPath, g_iniStamp);   // our own writes above must not trigger a reload
 }
 
@@ -1258,8 +1298,8 @@ static void PaintLabel(Graphics& g, GraphicsPath& path, float outline, State st)
     Pen pen(Color(200, 0, 0, 0), outline * 2);
     pen.SetLineJoin(LineJoinRound);
     g.DrawPath(&pen, &path);
-    const LabelDef& L = kLabels[st];
-    SolidBrush brush(Color(255, L.r, L.g, L.b));
+    const COLORREF c = g_labelColor[st];
+    SolidBrush brush(Color(255, GetRValue(c), GetGValue(c), GetBValue(c)));
     g.FillPath(&brush, &path);
 }
 
@@ -1648,6 +1688,7 @@ static void ShowMenu() {
         PrepareIniFile();
         SavePosition();   // also writes every other setting
         LoadLabels();
+        LoadColors();
         FileStamp(g_iniPath, g_iniStamp);
         ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g_iniPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
         break;

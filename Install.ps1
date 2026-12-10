@@ -1,14 +1,16 @@
 <#
 .SYNOPSIS
-    Installs CcdParkWidget into "C:\Program Files\CcdParkWidget" and starts it.
+    Installs CcdParkWidget into %APPDATA%\CcdParkWidget, sets it to start with Windows and starts it.
 
 .DESCRIPTION
-    Copies CcdParkWidget.exe from this folder into the install folder, asking for administrator
-    rights when needed. Run it again to update: a running widget is closed, replaced and restarted.
-    Your settings and labels (%APPDATA%\CcdParkWidget) are kept.
+    Copies CcdParkWidget.exe into the folder that holds its settings (%APPDATA%\CcdParkWidget\settings.ini):
+    no administrator rights needed. Run it again to update: a running widget is closed, replaced and
+    restarted. Your settings and labels are kept.
+    A copy installed by an earlier version in "C:\Program Files\CcdParkWidget" is removed (Windows asks for
+    administrator rights for that).
 
-.PARAMETER Destination
-    Install folder. Default: C:\Program Files\CcdParkWidget
+.PARAMETER NoAutostart
+    Do not set the widget to start with Windows. It can still be turned on from its right-click menu.
 
 .PARAMETER NoStart
     Do not start the widget after installing.
@@ -18,72 +20,71 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Destination = (Join-Path $env:ProgramFiles 'CcdParkWidget'),
-    [switch]$NoStart,
-    [switch]$Elevated   # internal: set when the script relaunches itself as administrator
+    [switch]$NoAutostart,
+    [switch]$NoStart
 )
 
 $ErrorActionPreference = 'Stop'
-$AppName = 'CcdParkWidget'
-$Files   = @('CcdParkWidget.exe')
-$Exe     = Join-Path $Destination 'CcdParkWidget.exe'
+$AppName     = 'CcdParkWidget'
+$Destination = Join-Path $env:APPDATA $AppName           # same folder as settings.ini
+$Exe         = Join-Path $Destination "$AppName.exe"
+$OldDir      = Join-Path $env:ProgramFiles $AppName      # install folder of earlier versions
+$RunKey      = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 
 function Test-Admin {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     (New-Object Security.Principal.WindowsPrincipal $id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-function Test-CanWrite([string]$Dir) {
-    try {
-        New-Item -ItemType Directory -Force -Path $Dir -ErrorAction Stop | Out-Null
-        $probe = Join-Path $Dir ".install-test-$PID"
-        [IO.File]::WriteAllText($probe, '')
-        Remove-Item -LiteralPath $probe -Force
-        return $true
-    } catch {
-        return $false
+# Earlier versions installed to Program Files: remove that copy (its exe, then the folder if it is empty).
+function Remove-OldInstall {
+    $oldExe = Join-Path $OldDir "$AppName.exe"
+    if (-not (Test-Path -LiteralPath $oldExe)) { return }
+    $lit = { param($s) "'" + ($s -replace "'", "''") + "'" }
+    $script = "`$ErrorActionPreference = 'Stop'; Remove-Item -LiteralPath $(& $lit $oldExe) -Force; " +
+              "if (-not (Get-ChildItem -LiteralPath $(& $lit $OldDir) -Force)) { Remove-Item -LiteralPath $(& $lit $OldDir) -Force }"
+    try { & ([scriptblock]::Create($script)) } catch { }
+    if ((Test-Path -LiteralPath $oldExe) -and -not (Test-Admin)) {
+        Write-Host "Removing the old copy in $OldDir (Windows asks for administrator rights)..."
+        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+        try {
+            Start-Process -FilePath powershell.exe -Verb RunAs -WindowStyle Hidden -Wait `
+                          -ArgumentList "-NoProfile -EncodedCommand $enc"
+        } catch { }   # declined: reported below
+    }
+    if (Test-Path -LiteralPath $oldExe) {
+        Write-Host "The old copy could not be removed: you can delete $OldDir yourself." -ForegroundColor Yellow
+    } else {
+        Write-Host "Removed the old copy in $OldDir"
     }
 }
 
-function Install-Files {
+try {
+    $src = Join-Path $PSScriptRoot "$AppName.exe"
+    if (-not (Test-Path -LiteralPath $src)) { throw "$AppName.exe not found next to Install.ps1." }
+
     $running = @(Get-Process -Name $AppName -ErrorAction SilentlyContinue)
     if ($running.Count -gt 0) {
         Write-Host 'Closing the running widget...'
         $running | Stop-Process -Force
         $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
     }
-    foreach ($f in $Files) {
-        $target = Join-Path $Destination $f
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination $target -Force
-        Unblock-File -LiteralPath $target   # downloaded as a ZIP: no SmartScreen prompt on first start
+
+    New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+    if ((Resolve-Path -LiteralPath $src).Path -ne $Exe) {   # run from the install folder itself: nothing to copy
+        Copy-Item -LiteralPath $src -Destination $Exe -Force
     }
+    Unblock-File -LiteralPath $Exe   # downloaded as a ZIP: no SmartScreen prompt on first start
     Write-Host "Installed to $Destination"
-}
 
-try {
-    foreach ($f in $Files) {
-        if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $f))) { throw "$f not found next to Install.ps1." }
-    }
+    Remove-OldInstall
 
-    if (Test-CanWrite $Destination) {
-        Install-Files
-    } elseif (-not $Elevated -and -not (Test-Admin)) {
-        Write-Host "Administrator rights are needed to write to $Destination ..."
-        $argList = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Destination "{1}" -Elevated' -f $PSCommandPath, $Destination
-        $child = Start-Process -FilePath powershell.exe -Verb RunAs -ArgumentList $argList -Wait -PassThru
-        if ($child.ExitCode -ne 0) { throw "Installation as administrator failed (exit code $($child.ExitCode))." }
-    } else {
-        throw "Cannot write to $Destination."
-    }
-
-    # The elevated copy only installs the files: starting the widget is left to the normal (non-admin) script.
-    if ($Elevated) { exit 0 }
-
-    # "Start with Windows" already enabled from another folder: point it to the installed copy.
-    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-    if ($null -ne (Get-ItemProperty -Path $run -Name $AppName -ErrorAction SilentlyContinue)) {
-        Set-ItemProperty -Path $run -Name $AppName -Value "`"$Exe`""
-        Write-Host 'Start with Windows now points to the installed copy.'
+    # Start with Windows: on unless -NoAutostart. An existing entry always points to the installed copy.
+    $hasRun = $null -ne (Get-ItemProperty -Path $RunKey -Name $AppName -ErrorAction SilentlyContinue)
+    if (-not $NoAutostart -or $hasRun) {
+        if (-not (Test-Path $RunKey)) { New-Item -Path $RunKey | Out-Null }
+        Set-ItemProperty -Path $RunKey -Name $AppName -Value "`"$Exe`""
+        Write-Host 'Starts with Windows (untick "Start with Windows" in its right-click menu to turn it off).'
     }
 
     if ($NoStart) {
@@ -92,10 +93,9 @@ try {
         Write-Host "Start it from $Exe as your normal user (it does not need administrator rights)."
     } else {
         Start-Process -FilePath $Exe
-        Write-Host 'Widget started. Right-click it for options, including "Start with Windows".'
+        Write-Host 'Widget started. Right-click it for options.'
     }
 } catch {
     Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
-    if ($Elevated) { Read-Host 'Press Enter to close' | Out-Null }   # keep the admin window open to read the error
     exit 1
 }

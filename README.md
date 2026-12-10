@@ -30,19 +30,20 @@ on a single monitor.
   after a reboot.
 - **App exceptions**: list the apps it shouldn't stay on top of. When one of them is in front of the widget, the
   widget steps aside.
-- **Your words**: rename every state in a small text file. Changes show up instantly. Three text sizes.
+- **Your words, your colors**: rename every state and pick its color in a small text file. Changes show up
+  instantly. Three text sizes.
 - **Featherweight**: one ~260 KB native exe, no runtime to install, no admin rights, about 0.02 % of one CPU core
   and ~5 MB of RAM. It never steals focus and has no taskbar button.
 
 ## Install
 
 1. Download this repository (*Code → Download ZIP*) and extract it.
-2. Right-click `Install.ps1` → *Run with PowerShell*. It copies the widget to `C:\Program Files\CcdParkWidget`
-   (asks for admin rights) and starts it.
-3. Right-click the text → **Start with Windows**.
+2. Right-click `Install.ps1` → *Run with PowerShell*. It copies the widget to `%APPDATA%\CcdParkWidget`, next
+   to its settings, sets it to start with Windows and starts it. No admin rights needed.
 
-Rather not install anything, or don't want to go through elevation? Just run `CcdParkWidget.exe` from wherever you like.
+Rather not install anything? Just run `CcdParkWidget.exe` from wherever you like.
 To update, simply run the latest `Install.ps1` again: your position, settings and labels are kept.
+Don't want it at startup? Untick **Start with Windows** in its right-click menu.
 
 ## Use
 
@@ -52,8 +53,9 @@ To update, simply run the latest `Install.ps1` again: your position, settings an
 - **Left-click** (position locked) to open the matching Windows settings page.
 
 Labels and settings live in one file, `%APPDATA%\CcdParkWidget\settings.ini`: right-click → **Edit settings…**
-opens it, and changes apply as soon as you save. Labels are under `[Labels]`. App exceptions go in `HideOver`,
-separated by `;` (for example `HideOver=vmconnect.exe;mstsc.exe` to add Remote Desktop).
+opens it, and changes apply as soon as you save. Labels are under `[Labels]`, colors under `[Colors]` as
+`#RRGGBB`. App exceptions go in `HideOver`, separated by `;` (for example `HideOver=vmconnect.exe;mstsc.exe` to
+add Remote Desktop).
 
 ## Privacy
 
