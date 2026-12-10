@@ -6,6 +6,9 @@ When you play, AMD's driver is supposed to park the cores of the CCD without 3D 
 V-Cache CCD. It only works with the Windows *Balanced* power plan, and nothing tells you whether it actually
 happened. Now something does.
 
+It works best with multiple monitors, where it can sit on a side screen while you play, but it works just as well
+on a single monitor.
+
 ![The states, on a dark and a light background](docs/states.png)
 
 | Text | Meaning |
@@ -25,8 +28,8 @@ happened. Now something does.
   (AMD Radeon or NVIDIA GeForce) is out, and opens the official download page.
 - **Put it anywhere**: drag it anywhere, even over the taskbar, then lock it. It comes back to the same spot
   after a reboot.
-- **Stays out of your VMs**: it hides while a Hyper-V virtual machine window covers it, and comes back when you
-  leave the VM.
+- **App exceptions**: list the apps it shouldn't stay on top of. When one of them is in front of the widget, the
+  widget steps aside. Hyper-V virtual machine windows are on the list by default.
 - **Your words**: rename every state in a small text file. Changes show up instantly. Three text sizes.
 - **Featherweight**: one ~260 KB native exe, no runtime to install, no admin rights, about 0.02 % of one CPU core
   and ~5 MB of RAM. It never steals focus and has no taskbar button.
@@ -48,8 +51,8 @@ To update, run the new `Install.ps1`: your position, settings and labels are kep
   and driver updates when available.
 - **Left-click** (position locked) to open the matching Windows settings page.
 
-Labels are in `%APPDATA%\CcdParkWidget\labels.ini`, settings in `settings.ini` next to it. To also hide the
-widget over other apps, add them to `HideOver` (for example `HideOver=vmconnect.exe;mstsc.exe` for Remote Desktop).
+Labels are in `%APPDATA%\CcdParkWidget\labels.ini`, settings in `settings.ini` next to it. App exceptions go in
+`HideOver`, separated by `;` (for example `HideOver=vmconnect.exe;mstsc.exe` to add Remote Desktop).
 
 ## Privacy
 
