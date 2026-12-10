@@ -1,0 +1,7 @@
+# MSVC build leftovers (CcdParkWidget.exe itself is committed so Install.ps1 works from a download)
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.iobj
+*.ipdb
