@@ -3,8 +3,8 @@
 //
 // Shows "ALL CORES" (white), "CCD1 PARKED" (green), "CCD0 PARKED" (red), or
 // "PERFORMANCE MODE ACTIVE" (red) when the active power plan is not Balanced
-// (core parking does not work properly then); texts can be customized in
-// %APPDATA%\CcdParkWidget\labels.ini.
+// (core parking does not work properly then); texts and settings can be customized in
+// %APPDATA%\CcdParkWidget\settings.ini.
 // Native Win32, static CRT: nothing to install, no admin rights needed.
 
 #define WIN32_LEAN_AND_MEAN
@@ -90,7 +90,7 @@ static const LabelDef kLabels[ST_COUNT] = {
     { L"PerformanceMode", L"PERFORMANCE MODE ACTIVE", 255, 60, 60 },
     { L"NoData",     L"NO DATA",     160, 160, 160 },
 };
-static std::wstring g_labelText[ST_COUNT];   // effective texts (labels.ini or default)
+static std::wstring g_labelText[ST_COUNT];   // effective texts ([Labels] of settings.ini, or default)
 
 enum Source { SRC_CPUSETS = 0, SRC_PDH = 1 };
 
@@ -101,7 +101,7 @@ enum MenuId {
     ID_LOCK = 1,
     ID_SIZE0 = 10, ID_SIZE1, ID_SIZE2,
     ID_SRC_API = 20, ID_SRC_PDH,
-    ID_LABELS = 25,
+    ID_SETTINGS = 25,
     ID_AUTOSTART = 30,
     ID_DIAG = 40,
     ID_EXIT = 99,
@@ -129,7 +129,10 @@ struct Settings {
 
 static Settings     g_cfg;
 static std::wstring g_iniPath;
-static std::wstring g_labelsPath;
+static std::wstring g_oldLabelsPath;   // labels.ini of older versions, moved into settings.ini
+static FILETIME     g_iniStamp{};      // settings.ini as last read or written by the widget
+
+static bool FileStamp(const std::wstring& path, FILETIME& ft);
 
 static void InitIniPath() {
     wchar_t buf[MAX_PATH];
@@ -138,7 +141,7 @@ static void InitIniPath() {
     dir += L"\\CcdParkWidget";
     CreateDirectoryW(dir.c_str(), nullptr);
     g_iniPath = dir + L"\\settings.ini";
-    g_labelsPath = dir + L"\\labels.ini";
+    g_oldLabelsPath = dir + L"\\labels.ini";
 }
 
 static int IniGet(const wchar_t* key, int def) {
@@ -191,24 +194,10 @@ static void SaveSettings() {
     IniSet(L"GpuCheck", g_cfg.gpuCheck ? 1 : 0);
     WritePrivateProfileStringW(L"Widget", L"RadeonPage", g_cfg.radeonPage.c_str(), g_iniPath.c_str());
     WritePrivateProfileStringW(L"Widget", L"HideOver", g_cfg.hideOver.c_str(), g_iniPath.c_str());
+    FileStamp(g_iniPath, g_iniStamp);  // our own write must not trigger a reload
 }
 
-// ---------------------------------------------------------------- displayed texts (labels.ini, edited by hand)
-
-static FILETIME g_labelsStamp{};
-
-static const char kLabelsTemplate[] =
-    "\xEF\xBB\xBF"
-    "; CcdParkWidget - text displayed for each state.\r\n"
-    "; Edit and save: the widget picks up the change within a second.\r\n"
-    "; An empty value means the default text. Use \"quotes\" to keep leading/trailing spaces.\r\n"
-    "\r\n"
-    "[Labels]\r\n"
-    "AllCores=ALL CORES\r\n"
-    "Ccd1Parked=CCD1 PARKED\r\n"
-    "Ccd0Parked=CCD0 PARKED\r\n"
-    "PerformanceMode=PERFORMANCE MODE ACTIVE\r\n"
-    "NoData=NO DATA\r\n";
+// ---------------------------------------------------------------- settings.ini file (also edited by hand)
 
 static bool FileStamp(const std::wstring& path, FILETIME& ft) {
     WIN32_FILE_ATTRIBUTE_DATA a;
@@ -260,77 +249,104 @@ static std::wstring ReadTextFile(const std::wstring& path, bool* utf16 = nullptr
     return w;
 }
 
-// Appends the missing keys to labels.ini (file created by an older version of the widget) with their
-// default text, so they are visible and editable. The rest of the file is left untouched.
-static void AppendMissingLabels(const bool present[ST_COUNT], bool utf16, bool endsWithNewline) {
-    std::wstring add = endsWithNewline ? L"" : L"\r\n";
-    bool any = false;
-    for (int i = 0; i < ST_COUNT; ++i) {
-        if (present[i]) continue;
-        add += std::wstring(kLabels[i].key) + L"=" + kLabels[i].defText + L"\r\n";
-        any = true;
-    }
-    if (!any) return;
-    HANDLE f = CreateFileW(g_labelsPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return;
-    DWORD w = 0;
-    if (utf16) {
-        WriteFile(f, add.data(), (DWORD)(add.size() * sizeof(wchar_t)), &w, nullptr);
-    } else {
-        int n = WideCharToMultiByte(CP_UTF8, 0, add.c_str(), (int)add.size(), nullptr, 0, nullptr, nullptr);
-        std::string u(n, '\0');
-        WideCharToMultiByte(CP_UTF8, 0, add.c_str(), (int)add.size(), &u[0], n, nullptr, nullptr);
-        WriteFile(f, u.data(), (DWORD)u.size(), &w, nullptr);
-    }
-    CloseHandle(f);
-    FileStamp(g_labelsPath, g_labelsStamp);  // our own write must not trigger a reload
+// One file for everything: [Widget] settings and [Labels] texts. The Windows profile API used to read it handles
+// non-ASCII text (labels) only in UTF-16, so the file is kept in UTF-16 LE: Notepad keeps that encoding, and a
+// file saved as UTF-8 or ANSI is converted back, content unchanged. Saved by hand, it is applied live.
+
+static const wchar_t kIniHeader[] =
+    L"; CcdParkWidget settings. Save this file: the widget applies the changes within a second.\r\n"
+    L";\r\n"
+    L"; [Labels]      text shown for each state. Empty = default text. Use \"quotes\" to keep leading/trailing spaces.\r\n"
+    L"; HideOver      programs the widget hides behind when their window covers it, separated by ;\r\n"
+    L";               e.g. vmconnect.exe;mstsc.exe for Hyper-V and Remote Desktop. Empty = never hide.\r\n"
+    L"; ChipsetCheck, GpuCheck    0 turns the driver update checks off.\r\n"
+    L"; Size          0 small, 1 medium, 2 large.\r\n";
+
+static bool IsEmptyFile(const std::wstring& path) {   // empty or byte-order mark only
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a) && a.nFileSizeHigh == 0 && a.nFileSizeLow <= 3;
 }
 
-static void LoadLabels() {
-    for (int i = 0; i < ST_COUNT; ++i) g_labelText[i] = kLabels[i].defText;
+// Written next to the file, then swapped in: an interrupted write never leaves half a file.
+static bool WriteUtf16File(const std::wstring& path, const std::wstring& text) {
+    const std::wstring tmp = path + L".tmp";
+    HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    const wchar_t bom = 0xFEFF;
+    DWORD w = 0;
+    BOOL ok = WriteFile(f, &bom, sizeof(bom), &w, nullptr) &&
+              WriteFile(f, text.data(), (DWORD)(text.size() * sizeof(wchar_t)), &w, nullptr);
+    CloseHandle(f);
+    if (ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    DeleteFileW(tmp.c_str());
+    return false;
+}
 
-    if (!FileStamp(g_labelsPath, g_labelsStamp)) {
-        // First start: create the file with the default values, so the user can find it.
-        HANDLE f = CreateFileW(g_labelsPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (f != INVALID_HANDLE_VALUE) {
-            DWORD w = 0;
-            WriteFile(f, kLabelsTemplate, sizeof(kLabelsTemplate) - 1, &w, nullptr);
-            CloseHandle(f);
-        }
-        FileStamp(g_labelsPath, g_labelsStamp);
+// Creates settings.ini (with its help header) if it is missing or empty; converts it to UTF-16 LE if needed.
+static void PrepareIniFile() {
+    if (GetFileAttributesW(g_iniPath.c_str()) == INVALID_FILE_ATTRIBUTES || IsEmptyFile(g_iniPath)) {
+        WriteUtf16File(g_iniPath, std::wstring(kIniHeader) + L"\r\n[Widget]\r\n\r\n[Labels]\r\n");
         return;
     }
-
     bool utf16 = false;
-    bool present[ST_COUNT] = {};
-    std::wstring text = ReadTextFile(g_labelsPath, &utf16);
+    std::wstring text = ReadTextFile(g_iniPath, &utf16);
+    if (utf16 || text.empty()) return;                                        // fine, or unreadable right now
+    if (text[0] != L';') text = std::wstring(kIniHeader) + L"\r\n" + text;    // older file: add the help header
+    WriteUtf16File(g_iniPath, text);
+}
+
+// Older versions kept the labels in labels.ini: they are copied once into [Labels], then labels.ini is renamed
+// labels.ini.old.
+static void MigrateOldLabels() {
+    if (GetFileAttributesW(g_oldLabelsPath.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    wchar_t keys[8];
+    if (GetPrivateProfileStringW(L"Labels", nullptr, L"", keys, ARRAYSIZE(keys), g_iniPath.c_str()) > 0) return;
+    const std::wstring text = ReadTextFile(g_oldLabelsPath);
+    if (text.empty()) return;
     for (size_t pos = 0; pos < text.size();) {
         size_t eol = text.find_first_of(L"\r\n", pos);
         if (eol == std::wstring::npos) eol = text.size();
-        std::wstring line = Trim(text.substr(pos, eol - pos));
+        const std::wstring line = Trim(text.substr(pos, eol - pos));
         pos = eol + 1;
-        if (line.empty() || line[0] == L';' || line[0] == L'#' || line[0] == L'[') continue;
-        size_t eq = line.find(L'=');
-        if (eq == std::wstring::npos) continue;
-        std::wstring key = Trim(line.substr(0, eq));
-        std::wstring val = Trim(line.substr(eq + 1));
-        if (val.size() >= 2 && val.front() == L'"' && val.back() == L'"') val = val.substr(1, val.size() - 2);
-        if (val.size() > 64) val.resize(64);
-        for (int i = 0; i < ST_COUNT; ++i) {
-            if (_wcsicmp(key.c_str(), kLabels[i].key) != 0) continue;
-            present[i] = true;                       // key present, even if empty (= default text)
-            if (!val.empty()) g_labelText[i] = val;
-        }
+        const size_t eq = line.find(L'=');
+        if (line.empty() || line[0] == L';' || line[0] == L'#' || line[0] == L'[' || eq == std::wstring::npos) continue;
+        const std::wstring key = Trim(line.substr(0, eq));
+        const std::wstring val = Trim(line.substr(eq + 1));   // "quotes" kept: the profile API removes them
+        for (int i = 0; i < ST_COUNT; ++i)
+            if (_wcsicmp(key.c_str(), kLabels[i].key) == 0)
+                WritePrivateProfileStringW(L"Labels", kLabels[i].key, val.c_str(), g_iniPath.c_str());
     }
-    // Empty read = empty file, too big, or being saved: append nothing.
-    if (!text.empty()) AppendMissingLabels(present, utf16, text.back() == L'\n' || text.back() == L'\r');
+    MoveFileExW(g_oldLabelsPath.c_str(), (g_oldLabelsPath + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
 }
 
-// true if labels.ini changed since it was last read (checked on every tick).
-static bool LabelsChanged() {
+// Missing keys are added with their default text, so every label is visible and editable.
+static void LoadLabels() {
+    for (int i = 0; i < ST_COUNT; ++i) {
+        wchar_t buf[256];
+        GetPrivateProfileStringW(L"Labels", kLabels[i].key, L"\x01", buf, ARRAYSIZE(buf), g_iniPath.c_str());
+        std::wstring v = buf;
+        if (v == L"\x01") {   // key missing (an empty value means the default text and stays empty)
+            WritePrivateProfileStringW(L"Labels", kLabels[i].key, kLabels[i].defText, g_iniPath.c_str());
+            v.clear();
+        }
+        if (v.size() > 64) v.resize(64);
+        g_labelText[i] = v.empty() ? kLabels[i].defText : v;
+    }
+}
+
+// Reads settings.ini: at start, and again whenever the file is saved by hand.
+static void LoadConfig() {
+    PrepareIniFile();
+    MigrateOldLabels();
+    LoadSettings();
+    LoadLabels();
+    FileStamp(g_iniPath, g_iniStamp);   // our own writes above must not trigger a reload
+}
+
+// true if settings.ini changed since the widget last read or wrote it (checked on every tick).
+static bool ConfigChanged() {
     FILETIME ft{};
-    return FileStamp(g_labelsPath, ft) && CompareFileTime(&ft, &g_labelsStamp) != 0;
+    return FileStamp(g_iniPath, ft) && CompareFileTime(&ft, &g_iniStamp) != 0;
 }
 
 // ---------------------------------------------------------------- start with Windows (HKCU, no admin)
@@ -1470,8 +1486,8 @@ static std::wstring DiagnosticText() {
         t += PowerModeText();
         t += L"\r\n\r\nDisplayed: ";
         t += g_labelText[s.state];
-        t += L"\r\nLabels file: ";
-        t += g_labelsPath;
+        t += L"\r\nSettings file: ";
+        t += g_iniPath;
     }
     // Drivers: last known result (the widget checks in the background), installed versions read again.
     ChipsetInfo chip = g_chip;
@@ -1506,19 +1522,39 @@ static int DumpDiagnostic(const wchar_t* path) {
     return ok ? 0 : 2;
 }
 
+static bool g_updateTimerOn = false;
+
+// First update check 20 s after start, or after the checks are turned on in settings.ini.
+static void ArmUpdateTimer() {
+    if (g_updateTimerOn || g_demo || (!g_cfg.chipsetCheck && !g_cfg.gpuCheck)) return;
+    g_updateTimerOn = SetTimer(g_hwnd, kUpdateTimerId, kUpdateFirstMs, nullptr) != 0;
+}
+
+// settings.ini saved by hand: everything is applied live. The widget stays where it is unless Right / Y changed.
+static void ReloadConfig() {
+    if (IsEmptyFile(g_iniPath)) {             // emptied, or caught in the middle of a save: keep the current settings
+        FileStamp(g_iniPath, g_iniStamp);
+        return;
+    }
+    RECT r;
+    GetWindowRect(g_hwnd, &r);
+    LoadConfig();
+    if (g_cfg.right == INT_MIN) g_cfg.right = r.right;
+    if (g_cfg.y == INT_MIN)     g_cfg.y = r.top;
+    Render(g_cfg.right, g_cfg.y);
+    EnsureOnScreen(false);
+    ArmUpdateTimer();
+}
+
 static void Tick() {
+    if (!g_dragging && ConfigChanged()) ReloadConfig();   // settings.ini saved by hand: applied live
     State st;
     if (g_demo) {
         st = (State)((g_demoTick++ / 2) % 4);   // ALL, CCD1, CCD0, PERF
     } else {
         st = TakeSnapshot(g_cfg.source == SRC_PDH).state;
     }
-    bool redraw = st != g_state;
-    if (LabelsChanged()) {   // labels.ini changed: live reload
-        LoadLabels();
-        redraw = true;
-    }
-    if (redraw) {
+    if (st != g_state) {
         g_state = st;
         RenderInPlace();
     }
@@ -1536,11 +1572,11 @@ static void ShowMenu() {
     if (g_chip.checked) g_chip.installed = InstalledChipsetVersion();
     if (g_gpu.checked)  g_gpu.inst = InstalledGpu();
     bool anyUpdate = false;
-    if (ChipsetUpdateAvailable(g_chip)) {
+    if (g_cfg.chipsetCheck && ChipsetUpdateAvailable(g_chip)) {
         AppendMenuW(m, MF_STRING, ID_CHIPSET, L"Chipset update available");
         anyUpdate = true;
     }
-    if (GpuUpdateAvailable(g_gpu)) {
+    if (g_cfg.gpuCheck && GpuUpdateAvailable(g_gpu)) {
         AppendMenuW(m, MF_STRING, ID_GPU, L"GPU driver update available");
         anyUpdate = true;
     }
@@ -1557,7 +1593,7 @@ static void ShowMenu() {
     AppendMenuW(mSrc, MF_STRING, ID_SRC_PDH, L"Performance counters (Parking Status)");
     CheckMenuRadioItem(mSrc, ID_SRC_API, ID_SRC_PDH, ID_SRC_API + g_cfg.source, MF_BYCOMMAND);
     AppendMenuW(m, MF_POPUP, (UINT_PTR)mSrc, L"Detection source");
-    AppendMenuW(m, MF_STRING, ID_LABELS, L"Edit labels…");
+    AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Edit settings…");
     AppendMenuW(m, MF_STRING | (IsAutostart() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
     AppendMenuW(m, MF_STRING, ID_DIAG, L"Diagnostics…");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -1605,9 +1641,15 @@ static void ShowMenu() {
         SaveSettings();
         Tick();
         break;
-    case ID_LABELS:
-        if (GetFileAttributesW(g_labelsPath.c_str()) == INVALID_FILE_ATTRIBUTES) LoadLabels();  // recreates the file if it was deleted
-        ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g_labelsPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+    case ID_SETTINGS:
+        // The file is first written out in full: every setting with its current value, even when the file was
+        // deleted or comes from an older version. A hand edit not applied yet is read first, not overwritten.
+        if (ConfigChanged()) ReloadConfig();
+        PrepareIniFile();
+        SavePosition();   // also writes every other setting
+        LoadLabels();
+        FileStamp(g_iniPath, g_iniStamp);
+        ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g_iniPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
         break;
     case ID_AUTOSTART:
         SetAutostart(!IsAutostart());
@@ -1757,8 +1799,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     }
     if (!dumpPath.empty() || !renderPath.empty()) {
         InitIniPath();
-        LoadSettings();
-        LoadLabels();
+        LoadConfig();
         if (!dumpPath.empty()) return DumpDiagnostic(dumpPath.c_str());
         GdiplusStartupInput gsi;
         ULONG_PTR tok = 0;
@@ -1775,8 +1816,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     }
 
     InitIniPath();
-    LoadSettings();
-    LoadLabels();
+    LoadConfig();
 
     GdiplusStartupInput gsi;
     ULONG_PTR gdipToken = 0;
@@ -1822,7 +1862,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     BringToTop();
 
     SetTimer(g_hwnd, kTimerId, kPollMs, nullptr);
-    if ((g_cfg.chipsetCheck || g_cfg.gpuCheck) && !g_demo) SetTimer(g_hwnd, kUpdateTimerId, kUpdateFirstMs, nullptr);
+    ArmUpdateTimer();
     g_fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
                                OnForegroundChanged, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 

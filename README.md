@@ -48,11 +48,12 @@ To update, simply run the latest `Install.ps1` again: your position, settings an
 
 - **Drag** the text to move it.
 - **Right-click** for the menu: open Resource Monitor (its *CPU* tab shows every core, parked or not), lock
-  position, text size, edit labels, start with Windows, diagnostics, exit, and driver updates when available.
+  position, text size, edit settings, start with Windows, diagnostics, exit, and driver updates when available.
 - **Left-click** (position locked) to open the matching Windows settings page.
 
-Labels are in `%APPDATA%\CcdParkWidget\labels.ini`, settings in `settings.ini` next to it. App exceptions go in
-`HideOver`, separated by `;` (for example `HideOver=vmconnect.exe;mstsc.exe` to add Remote Desktop).
+Labels and settings live in one file, `%APPDATA%\CcdParkWidget\settings.ini`: right-click → **Edit settings…**
+opens it, and changes apply as soon as you save. Labels are under `[Labels]`. App exceptions go in `HideOver`,
+separated by `;` (for example `HideOver=vmconnect.exe;mstsc.exe` to add Remote Desktop).
 
 ## Privacy
 
