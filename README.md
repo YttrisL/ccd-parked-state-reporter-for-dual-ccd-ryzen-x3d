@@ -1,6 +1,7 @@
-# CCD Parked State Reporter for Ryzen 9 9950X3D
+# CCD Parked State Reporter for dual-CCD Ryzen X3D processors
 
-A tiny always-on-top overlay that shows, at a glance, what Windows is doing with the two CCDs of your Ryzen 9 9950X3D.
+A tiny always-on-top overlay that shows, at a glance, what Windows is doing with the two CCDs of your dual-CCD
+Ryzen X3D processor (Ryzen 9 7900X3D, 7950X3D, 9900X3D or 9950X3D).
 
 When you play, AMD's driver is supposed to park the cores of the CCD without 3D V-Cache so your game stays on the
 V-Cache CCD. It only works with the Windows *Balanced* power plan, and nothing tells you whether it actually
@@ -13,7 +14,7 @@ on a single monitor.
 
 | Text | Meaning |
 |---|---|
-| **ALL CORES** | Nothing parked: all 16 cores in use |
+| **ALL CORES** | Nothing parked: all cores in use |
 | **CCD1 PARKED** | Game mode: the CCD without V-Cache is parked, your game runs on the V-Cache CCD |
 | **CCD0 PARKED** | The V-Cache CCD is parked, your game runs on the CCD without V-Cache |
 | **PERFORMANCE MODE ACTIVE** | Your power plan isn't *Balanced*: core parking can't work |
@@ -65,8 +66,11 @@ Set `ChipsetCheck=0` and `GpuCheck=0` in `settings.ini` to turn it off.
 
 ## Compatibility
 
-Windows 11 64-bit (Windows 10 should work too). Made for the Ryzen 9 9950X3D. Other dual-CCD X3D processors
-(7950X3D, 7900X3D, 9900X3D) use the same mechanism and should work, but haven't been tested.
+Windows 11 64-bit (Windows 10 should work too).
+
+In theory it works with every dual-CCD Ryzen X3D processor: the Ryzen 9 7900X3D, 7950X3D, 9900X3D and 9950X3D
+all park their cores the same way, and the widget reads that state from Windows without depending on the exact
+model. So far, only the 9950X3D has been tested.
 
 ## Build from source
 
