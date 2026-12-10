@@ -1,11 +1,11 @@
-// CcdParkWidget — indicateur "always on top" de l'état de parking des CCD
-// (Ryzen 9 9950X3D / tout CPU à deux CCD).
+// CcdParkWidget — always-on-top indicator of the CCD parking state
+// (Ryzen 9 9950X3D / any dual-CCD CPU).
 //
-// Affiche "ALL CORES" (blanc), "CCD1 PARKED" (vert), "CCD0 PARKED" (rouge), ou
-// "PERFORMANCE MODE ACTIVE" (rouge) quand le plan d'alimentation actif n'est pas Balanced
-// (le core parking ne fonctionne alors pas correctement) ; textes personnalisables dans
+// Shows "ALL CORES" (white), "CCD1 PARKED" (green), "CCD0 PARKED" (red), or
+// "PERFORMANCE MODE ACTIVE" (red) when the active power plan is not Balanced
+// (core parking does not work properly then); texts can be customized in
 // %APPDATA%\CcdParkWidget\labels.ini.
-// Win32 natif, CRT statique : aucune dépendance à installer, aucun droit admin requis.
+// Native Win32, static CRT: nothing to install, no admin rights needed.
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -55,23 +55,23 @@ namespace Gdiplus { using std::min; using std::max; }
 using namespace Gdiplus;
 using Microsoft::WRL::ComPtr;
 
-// ---------------------------------------------------------------- constantes
+// ---------------------------------------------------------------- constants
 
 static const wchar_t* kAppName  = L"CcdParkWidget";
 static const wchar_t* kRunKey   = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const UINT     kTimerId  = 1;
-// Vérification des mises à jour (pilote chipset AMD, pilote graphique AMD / NVIDIA).
+// Update checks (AMD chipset driver, AMD / NVIDIA graphics driver).
 static const UINT     kUpdateTimerId = 2;
-static const UINT     kUpdateFirstMs = 20 * 1000;             // 1re vérification 20 s après le démarrage
-static const UINT     kUpdateEveryMs = 12 * 3600 * 1000;      // puis toutes les 12 h
-static const UINT     WM_APP_UPDATES = WM_APP + 1;            // résultat de la vérification (thread → fenêtre)
-// Le paquet "AMD Chipset Drivers" est le même pour toutes les cartes AM5 : la page X870E sert de référence.
+static const UINT     kUpdateFirstMs = 20 * 1000;             // first check 20 s after start
+static const UINT     kUpdateEveryMs = 12 * 3600 * 1000;      // then every 12 h
+static const UINT     WM_APP_UPDATES = WM_APP + 1;            // check result (worker thread -> window)
+// The "AMD Chipset Drivers" package is the same for every AM5 board: the X870E page is used as reference.
 static const wchar_t* kDefaultChipsetPage = L"https://www.amd.com/en/support/downloads/drivers.html/chipsets/am5/x870e.html";
-// Le pilote Adrenalin est le même pour toutes les Radeon RX récentes : la page RX 9070 XT sert de référence.
+// The Adrenalin driver is the same for every recent Radeon RX: the RX 9070 XT page is used as reference.
 static const wchar_t* kDefaultRadeonPage =
     L"https://www.amd.com/en/support/downloads/drivers.html/graphics/radeon-rx/radeon-rx-9000-series/amd-radeon-rx-9070-xt.html";
-// API officielle NVIDIA : dernier pilote GeForce Game Ready WHQL, Windows 11 64 bits, DCH. Le pilote Game Ready est
-// le même pour toutes les GeForce RTX ; la RTX 3080 (psid=120, pfid=929) sert de référence.
+// Official NVIDIA API: latest GeForce Game Ready WHQL driver, Windows 11 64-bit, DCH. The Game Ready driver is
+// the same for every GeForce RTX; the RTX 3080 (psid=120, pfid=929) is used as reference.
 static const wchar_t* kNvidiaLookup =
     L"https://gfwsl.geforce.com/services_toolkit/services/com/nvidia/services/AjaxDriverService.php"
     L"?func=DriverManualLookup&psid=120&pfid=929&osID=57&languageCode=1033&beta=0&isWHQL=1&dltype=-1&dch=1"
@@ -90,7 +90,7 @@ static const LabelDef kLabels[ST_COUNT] = {
     { L"PerformanceMode", L"PERFORMANCE MODE ACTIVE", 255, 60, 60 },
     { L"NoData",     L"NO DATA",     160, 160, 160 },
 };
-static std::wstring g_labelText[ST_COUNT];   // textes effectifs (labels.ini ou défaut)
+static std::wstring g_labelText[ST_COUNT];   // effective texts (labels.ini or default)
 
 enum Source { SRC_CPUSETS = 0, SRC_PDH = 1 };
 
@@ -106,23 +106,24 @@ enum MenuId {
     ID_EXIT = 99,
 };
 
-// Page Paramètres > Système > Écran > Graphiques.
+// Settings > System > Display > Graphics page.
 static const wchar_t* kGraphicsUri = L"ms-settings:display-advancedgraphics";
 
-// ---------------------------------------------------------------- réglages
+// ---------------------------------------------------------------- settings
 
 struct Settings {
-    int  right = INT_MIN;     // bord droit de la boîte (le texte est aligné à droite)
-    int  y = INT_MIN;         // bord haut
-    int  legacyX = INT_MIN;   // ancien format (bord gauche), converti au premier lancement
+    int  right = INT_MIN;     // right edge of the box (the text is right-aligned)
+    int  y = INT_MIN;         // top edge
+    int  legacyX = INT_MIN;   // old format (left edge), converted on first start
     bool locked = false;
     int  size = 1;
     int  source = SRC_CPUSETS;
-    int  threshold = 75;   // % des processeurs logiques d'un CCD qui doivent être parqués
-    bool chipsetCheck = true;            // vérifier les mises à jour du pilote chipset AMD
-    std::wstring chipsetPage;            // page AMD lue et ouverte par "Chipset update available"
-    bool gpuCheck = true;                // vérifier les mises à jour du pilote graphique (AMD ou NVIDIA)
-    std::wstring radeonPage;             // page AMD lue et ouverte pour une Radeon
+    int  threshold = 75;   // % of a CCD's logical processors that must be parked
+    bool chipsetCheck = true;            // check for AMD chipset driver updates
+    std::wstring chipsetPage;            // AMD page read and opened by "Chipset update available"
+    bool gpuCheck = true;                // check for graphics driver updates (AMD or NVIDIA)
+    std::wstring radeonPage;             // AMD page read and opened for a Radeon
+    std::wstring hideOver;               // programs whose windows hide the widget (Hyper-V VM window by default)
 };
 
 static Settings     g_cfg;
@@ -167,16 +168,17 @@ static void LoadSettings() {
     g_cfg.threshold = std::clamp(IniGet(L"ParkedThresholdPercent", 75), 1, 100);
     g_cfg.chipsetCheck = IniGet(L"ChipsetCheck", 1) != 0;
     g_cfg.chipsetPage  = IniGetStr(L"ChipsetPage", kDefaultChipsetPage);
-    if (_wcsnicmp(g_cfg.chipsetPage.c_str(), L"https://", 8) != 0) g_cfg.chipsetPage = kDefaultChipsetPage;  // https uniquement
+    if (_wcsnicmp(g_cfg.chipsetPage.c_str(), L"https://", 8) != 0) g_cfg.chipsetPage = kDefaultChipsetPage;  // https only
     g_cfg.gpuCheck   = IniGet(L"GpuCheck", 1) != 0;
     g_cfg.radeonPage = IniGetStr(L"RadeonPage", kDefaultRadeonPage);
     if (_wcsnicmp(g_cfg.radeonPage.c_str(), L"https://", 8) != 0) g_cfg.radeonPage = kDefaultRadeonPage;
+    g_cfg.hideOver   = IniGetStr(L"HideOver", L"vmconnect.exe");   // empty = never hide
 }
 
 static void SaveSettings() {
     if (g_cfg.right != INT_MIN) {
         IniSet(L"Right", g_cfg.right);
-        WritePrivateProfileStringW(L"Widget", L"X", nullptr, g_iniPath.c_str());  // supprime l'ancienne clé
+        WritePrivateProfileStringW(L"Widget", L"X", nullptr, g_iniPath.c_str());  // removes the old key
     }
     if (g_cfg.y != INT_MIN) IniSet(L"Y", g_cfg.y);
     IniSet(L"Locked", g_cfg.locked ? 1 : 0);
@@ -187,9 +189,10 @@ static void SaveSettings() {
     WritePrivateProfileStringW(L"Widget", L"ChipsetPage", g_cfg.chipsetPage.c_str(), g_iniPath.c_str());
     IniSet(L"GpuCheck", g_cfg.gpuCheck ? 1 : 0);
     WritePrivateProfileStringW(L"Widget", L"RadeonPage", g_cfg.radeonPage.c_str(), g_iniPath.c_str());
+    WritePrivateProfileStringW(L"Widget", L"HideOver", g_cfg.hideOver.c_str(), g_iniPath.c_str());
 }
 
-// ---------------------------------------------------------------- textes affichés (labels.ini, édité à la main)
+// ---------------------------------------------------------------- displayed texts (labels.ini, edited by hand)
 
 static FILETIME g_labelsStamp{};
 
@@ -218,7 +221,7 @@ static std::wstring Trim(const std::wstring& s) {
     return b == std::wstring::npos ? std::wstring() : s.substr(b, e - b + 1);
 }
 
-// Lit un fichier texte UTF-8 (avec ou sans BOM), UTF-16 LE (BOM) ou ANSI.
+// Reads a UTF-8 (with or without BOM), UTF-16 LE (BOM) or ANSI text file.
 static std::wstring ReadTextFile(const std::wstring& path, bool* utf16 = nullptr) {
     if (utf16) *utf16 = false;
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -256,8 +259,8 @@ static std::wstring ReadTextFile(const std::wstring& path, bool* utf16 = nullptr
     return w;
 }
 
-// Ajoute à la fin de labels.ini les clés absentes (fichier créé par une version précédente du widget),
-// avec leur texte par défaut, pour qu'elles soient visibles et modifiables. Le reste du fichier est intact.
+// Appends the missing keys to labels.ini (file created by an older version of the widget) with their
+// default text, so they are visible and editable. The rest of the file is left untouched.
 static void AppendMissingLabels(const bool present[ST_COUNT], bool utf16, bool endsWithNewline) {
     std::wstring add = endsWithNewline ? L"" : L"\r\n";
     bool any = false;
@@ -280,14 +283,14 @@ static void AppendMissingLabels(const bool present[ST_COUNT], bool utf16, bool e
         WriteFile(f, u.data(), (DWORD)u.size(), &w, nullptr);
     }
     CloseHandle(f);
-    FileStamp(g_labelsPath, g_labelsStamp);  // notre propre écriture ne doit pas déclencher de rechargement
+    FileStamp(g_labelsPath, g_labelsStamp);  // our own write must not trigger a reload
 }
 
 static void LoadLabels() {
     for (int i = 0; i < ST_COUNT; ++i) g_labelText[i] = kLabels[i].defText;
 
     if (!FileStamp(g_labelsPath, g_labelsStamp)) {
-        // Premier lancement : on crée le fichier avec les valeurs par défaut, pour que l'utilisateur le trouve.
+        // First start: create the file with the default values, so the user can find it.
         HANDLE f = CreateFileW(g_labelsPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f != INVALID_HANDLE_VALUE) {
             DWORD w = 0;
@@ -315,21 +318,21 @@ static void LoadLabels() {
         if (val.size() > 64) val.resize(64);
         for (int i = 0; i < ST_COUNT; ++i) {
             if (_wcsicmp(key.c_str(), kLabels[i].key) != 0) continue;
-            present[i] = true;                       // clé présente, même vide (= texte par défaut)
+            present[i] = true;                       // key present, even if empty (= default text)
             if (!val.empty()) g_labelText[i] = val;
         }
     }
-    // Lecture vide = fichier vide, trop gros ou en cours d'enregistrement : on n'y ajoute rien.
+    // Empty read = empty file, too big, or being saved: append nothing.
     if (!text.empty()) AppendMissingLabels(present, utf16, text.back() == L'\n' || text.back() == L'\r');
 }
 
-// true si labels.ini a été modifié depuis la dernière lecture (vérifié à chaque tick).
+// true if labels.ini changed since it was last read (checked on every tick).
 static bool LabelsChanged() {
     FILETIME ft{};
     return FileStamp(g_labelsPath, ft) && CompareFileTime(&ft, &g_labelsStamp) != 0;
 }
 
-// ---------------------------------------------------------------- démarrage auto (HKCU, sans admin)
+// ---------------------------------------------------------------- start with Windows (HKCU, no admin)
 
 static std::wstring ExePath() {
     wchar_t buf[MAX_PATH * 2];
@@ -357,20 +360,20 @@ static void SetAutostart(bool on) {
     RegCloseKey(k);
 }
 
-// ---------------------------------------------------------------- plan d'alimentation
+// ---------------------------------------------------------------- power plan
 //
-// Le core parking du 9950X3D n'est fiable qu'avec le plan "Balanced" de Windows : tout autre plan actif
-// (High performance, Ultimate, Power saver, ou même une copie personnalisée de Balanced) déclenche
-// "PERFORMANCE MODE ACTIVE". Balanced est reconnu par son GUID fixe (indépendant de la langue).
-// La "personnalité" du plan (économie / équilibré / performance) n'est lue que pour le diagnostic.
+// 9950X3D core parking is only reliable with the Windows "Balanced" plan: any other active plan
+// (High performance, Ultimate, Power saver, or even a custom copy of Balanced) triggers
+// "PERFORMANCE MODE ACTIVE". Balanced is recognized by its fixed GUID (language independent).
+// The plan "personality" (saver / balanced / performance) is only read for diagnostics.
 
 static const GUID kNoSubgroupGuid   = { 0xfea3413e, 0x7e05, 0x4911, { 0x9a, 0x71, 0x70, 0x03, 0x31, 0xf1, 0xc2, 0x94 } };
 static const GUID kPersonalityGuid  = { 0x245d8541, 0x3943, 0x4422, { 0xb0, 0x25, 0x13, 0xa7, 0x84, 0xf6, 0x79, 0xb7 } };
 static const GUID kPersonaSaver     = { 0xa1841308, 0x3541, 0x4fab, { 0xbc, 0x81, 0xf7, 0x15, 0x56, 0xf2, 0x0b, 0x4a } };
 static const GUID kPersonaPerf      = { 0x8c5e7fda, 0xe8bf, 0x4a96, { 0x9a, 0x85, 0xa6, 0xe2, 0x3a, 0x8c, 0x63, 0x5c } };
 static const GUID kPersonaBalanced  = { 0x381b4222, 0xf694, 0x41f0, { 0x96, 0x85, 0xff, 0x5b, 0xb2, 0x60, 0xdf, 0x2e } };
-static const GUID& kBalancedScheme  = kPersonaBalanced;   // le plan Balanced d'origine a le même GUID que sa personnalité
-// "Mode d'alimentation" de Windows 11 (Paramètres > Système > Alimentation), affiché dans le diagnostic.
+static const GUID& kBalancedScheme  = kPersonaBalanced;   // the built-in Balanced plan has the same GUID as its personality
+// Windows 11 "Power mode" (Settings > System > Power), shown in the diagnostics.
 static const GUID kOverlayBestPerf  = { 0xded574b5, 0x45a0, 0x4f42, { 0x87, 0x37, 0x46, 0x34, 0x5c, 0x09, 0xc2, 0x38 } };
 static const GUID kOverlayBestEff   = { 0x961cc777, 0x2547, 0x4f9d, { 0x81, 0x74, 0x7d, 0x86, 0x18, 0x1b, 0x8a, 0x7a } };
 
@@ -380,7 +383,7 @@ struct PowerInfo {
     bool     ok = false;
     GUID     scheme{};
     PlanKind kind = PLAN_UNKNOWN;
-    bool     balanced = false;   // le plan actif est exactement le plan Balanced de Windows
+    bool     balanced = false;   // the active plan is exactly the Windows Balanced plan
 };
 
 static PowerInfo ReadPowerPlan() {
@@ -390,7 +393,7 @@ static PowerInfo ReadPowerPlan() {
     p.scheme = *active;
     LocalFree(active);
 
-    GUID persona = p.scheme;  // à défaut, les plans d'origine ont pour personnalité leur propre GUID
+    GUID persona = p.scheme;  // fallback: built-in plans have their own GUID as personality
     GUID buf{};
     DWORD size = sizeof(buf);
     ULONG type = 0;
@@ -433,22 +436,22 @@ static std::wstring PowerModeText() {
     return GuidText(o);
 }
 
-// ---------------------------------------------------------------- détection du parking
+// ---------------------------------------------------------------- parking detection
 
 struct LpInfo {
     WORD group;
-    BYTE index;       // index du processeur logique dans son groupe
-    BYTE llc;         // identifiant du cache de dernier niveau (L3 = un CCD)
-    bool parkedApi;   // flag Parked de GetSystemCpuSetInformation
-    int  parkedPdh;   // compteur "Parking Status" : 1, 0 ou -1 (inconnu)
+    BYTE index;       // index of the logical processor in its group
+    BYTE llc;         // last-level cache id (L3 = one CCD)
+    bool parkedApi;   // Parked flag from GetSystemCpuSetInformation
+    int  parkedPdh;   // "Parking Status" counter: 1, 0 or -1 (unknown)
 };
 
 struct Snapshot {
     bool ok = false;
     bool pdhOk = false;
     bool splitByLlc = false;
-    std::vector<LpInfo> lps;       // triés par (groupe, index)
-    std::vector<int>    ccd[2];    // indices dans lps
+    std::vector<LpInfo> lps;       // sorted by (group, index)
+    std::vector<int>    ccd[2];    // indexes into lps
     int  parkedApi[2] = { 0, 0 };
     int  parkedPdh[2] = { 0, 0 };
     PowerInfo power;
@@ -488,8 +491,8 @@ static bool ReadCpuSets(std::vector<LpInfo>& out) {
     return !out.empty();
 }
 
-// Compteur "\Processor Information(*)\Parking Status" — nom anglais, indépendant de la langue de Windows.
-// pdh.dll est chargée en différé : elle n'est jamais chargée si cette source n'est pas utilisée.
+// "\Processor Information(*)\Parking Status" counter — English name, independent of the Windows language.
+// pdh.dll is delay-loaded: it is never loaded if this source is not used.
 static PDH_HQUERY   g_pdhQuery   = nullptr;
 static PDH_HCOUNTER g_pdhCounter = nullptr;
 static bool         g_pdhBroken  = false;
@@ -527,8 +530,8 @@ static bool ReadPdh(std::map<int, int>& out) {
 }
 
 static void BuildTopology(Snapshot& s) {
-    // Un CCD = un cache L3. On regroupe les processeurs logiques par (groupe, LLC)
-    // puis on ordonne les groupes par plus petit numéro de processeur : le premier est le CCD0.
+    // One CCD = one L3 cache. Logical processors are grouped by (group, LLC), then the groups are
+    // ordered by their lowest processor number: the first one is CCD0.
     std::map<std::pair<WORD, BYTE>, std::vector<int>> groups;
     for (int i = 0; i < (int)s.lps.size(); ++i)
         groups[{ s.lps[i].group, s.lps[i].llc }].push_back(i);
@@ -542,7 +545,7 @@ static void BuildTopology(Snapshot& s) {
         s.ccd[1] = list[1];
         s.splitByLlc = true;
     } else {
-        // Un seul L3 visible (VM, topologie masquée) : moitié basse = CCD0, moitié haute = CCD1.
+        // A single visible L3 (VM, hidden topology): lower half = CCD0, upper half = CCD1.
         int n = (int)s.lps.size(), half = n / 2;
         for (int i = 0; i < n; ++i) s.ccd[i < half ? 0 : 1].push_back(i);
         s.splitByLlc = false;
@@ -550,7 +553,7 @@ static void BuildTopology(Snapshot& s) {
 }
 
 static void ComputeParking(Snapshot& s, bool wantPdh) {
-    if (!ReadCpuSets(s.lps)) return;   // ok = false → NO DATA
+    if (!ReadCpuSets(s.lps)) return;   // ok = false -> NO DATA
 
     if (wantPdh) {
         std::map<int, int> pm;
@@ -580,7 +583,7 @@ static void ComputeParking(Snapshot& s, bool wantPdh) {
         return n > 0 && parked[c] * 100 >= g_cfg.threshold * n;
     };
     bool p0 = isParked(0), p1 = isParked(1);
-    if (p0 && p1)  // ne devrait pas arriver : on garde le plus parqué
+    if (p0 && p1)  // should not happen: keep the most parked one
         s.state = (parked[0] * (int)s.ccd[1].size() >= parked[1] * (int)s.ccd[0].size()) ? ST_CCD0 : ST_CCD1;
     else if (p0)
         s.state = ST_CCD0;
@@ -593,20 +596,20 @@ static void ComputeParking(Snapshot& s, bool wantPdh) {
 static Snapshot TakeSnapshot(bool wantPdh) {
     Snapshot s;
     ComputeParking(s, wantPdh);
-    // Tout plan autre que Balanced : le parking ne se fera pas correctement, cet état prime sur les autres.
+    // Any plan other than Balanced: parking will not work properly, this state takes precedence.
     s.power = ReadPowerPlan();
     if (s.power.ok && !s.power.balanced) s.state = ST_PERF;
     return s;
 }
 
-// ---------------------------------------------------------------- Paramètres > Système > Écran > Graphiques
+// ---------------------------------------------------------------- Settings > System > Display > Graphics
 //
-// Il n'existe pas de lien ms-settings vers une section précise de la page : une fois la page ouverte,
-// on retrouve la section "Custom settings for applications" par UI Automation et on la fait défiler
-// en haut de la vue. On cherche des AutomationId (indépendants de la langue de Windows) d'éléments
-// qui vivent dans cette section, puis on remonte jusqu'à l'enfant direct du ScrollViewer de la page.
+// There is no ms-settings link to a given section of the page: once the page is open, the
+// "Custom settings for applications" section is found through UI Automation and scrolled to the top
+// of the view. We look for AutomationIds (independent of the Windows language) of elements living in
+// that section, then walk up to the direct child of the page's ScrollViewer.
 
-static volatile LONG g_scrollJob = 0;   // 1 pendant qu'un défilement est en cours
+static volatile LONG g_scrollJob = 0;   // 1 while a scroll is in progress
 
 static const wchar_t* kCustomSectionIds[] = {
     L"SystemSettings_AdvancedGraphics_AppListSearchFilter_DisplayStringValue",
@@ -628,7 +631,7 @@ static ComPtr<IUIAutomationScrollPattern> GetScroll(IUIAutomationElement* e) {
     return sp;
 }
 
-// Attend que la position de défilement se stabilise (les ScrollViewer XAML animent le défilement).
+// Waits for the scroll position to settle (XAML ScrollViewers animate scrolling).
 static void WaitScrollSettled(IUIAutomationScrollPattern* sp) {
     double last = -2;
     for (int i = 0; i < 15; ++i) {
@@ -641,14 +644,14 @@ static void WaitScrollSettled(IUIAutomationScrollPattern* sp) {
 }
 
 enum AlignResult {
-    ALIGN_NOT_FOUND,   // page pas (encore) affichée
-    ALIGN_PENDING,     // page affichée mais pas (encore) défilable : la liste des applis se charge
-    ALIGN_MOVED,       // on vient de faire défiler
-    ALIGN_DONE,        // section déjà en haut de la vue
+    ALIGN_NOT_FOUND,   // page not shown (yet)
+    ALIGN_PENDING,     // page shown but not scrollable (yet): the app list is loading
+    ALIGN_MOVED,       // just scrolled
+    ALIGN_DONE,        // section already at the top of the view
 };
 
-// Une passe : retrouve la section (la page peut être reconstruite pendant son chargement),
-// la rend visible si besoin, puis l'aligne en haut de la zone défilante.
+// One pass: finds the section again (the page can be rebuilt while loading), brings it into view
+// if needed, then aligns it with the top of the scrolling area.
 static AlignResult AlignCustomSection(IUIAutomation* uia, IUIAutomationCondition* anyId) {
     ComPtr<IUIAutomationElement> anchor;
     std::vector<HWND> frames;
@@ -661,7 +664,7 @@ static AlignResult AlignCustomSection(IUIAutomation* uia, IUIAutomationCondition
     }
     if (!anchor) return ALIGN_NOT_FOUND;
 
-    // Remonter jusqu'au premier ancêtre défilable : l'élément juste en dessous est la section.
+    // Walk up to the first scrollable ancestor: the element just below it is the section.
     ComPtr<IUIAutomationTreeWalker> walker;
     if (FAILED(uia->get_RawViewWalker(&walker)) || !walker) return ALIGN_DONE;
     ComPtr<IUIAutomationElement> section = anchor, scroller;
@@ -672,7 +675,7 @@ static AlignResult AlignCustomSection(IUIAutomation* uia, IUIAutomationCondition
         section = parent;
     }
     ComPtr<IUIAutomationScrollPattern> sp = GetScroll(scroller.Get());
-    if (!sp) return ALIGN_DONE;   // structure inattendue : on laisse la page telle quelle
+    if (!sp) return ALIGN_DONE;   // unexpected structure: leave the page as it is
 
     double view = 100, pct = -1;
     RECT vr{}, gr{};
@@ -680,10 +683,10 @@ static AlignResult AlignCustomSection(IUIAutomation* uia, IUIAutomationCondition
     sp->get_CurrentVerticalScrollPercent(&pct);
     scroller->get_CurrentBoundingRectangle(&vr);
     section->get_CurrentBoundingRectangle(&gr);
-    if (view <= 0 || view >= 100 || pct < 0 || vr.bottom <= vr.top) return ALIGN_PENDING;  // rien à faire défiler (pour l'instant)
+    if (view <= 0 || view >= 100 || pct < 0 || vr.bottom <= vr.top) return ALIGN_PENDING;  // nothing to scroll (yet)
 
     if (gr.bottom <= gr.top || gr.top < vr.top || gr.top >= vr.bottom) {
-        // Section hors de la vue (rectangle vide) : on la fait d'abord apparaître.
+        // Section out of view (empty rectangle): bring it into view first.
         ComPtr<IUIAutomationScrollItemPattern> si;
         if (SUCCEEDED(section->GetCurrentPatternAs(UIA_ScrollItemPatternId, IID_PPV_ARGS(&si))) && si) {
             si->ScrollIntoView();
@@ -691,16 +694,16 @@ static AlignResult AlignCustomSection(IUIAutomation* uia, IUIAutomationCondition
             sp->get_CurrentVerticalScrollPercent(&pct);
             section->get_CurrentBoundingRectangle(&gr);
         }
-        if (gr.bottom <= gr.top) return ALIGN_MOVED;  // on réessaiera à la passe suivante
+        if (gr.bottom <= gr.top) return ALIGN_MOVED;  // try again on the next pass
     }
 
     const double vh = vr.bottom - vr.top;
-    const double maxOff = vh * 100.0 / view - vh;          // hauteur du contenu - hauteur visible
+    const double maxOff = vh * 100.0 / view - vh;          // content height - visible height
     if (maxOff <= 0) return ALIGN_DONE;
     const double margin = 12.0 * GetDpiForSystem() / 96.0;
     const double cur = pct / 100.0 * maxOff;
     const double target = std::clamp(cur + (gr.top - vr.top) - margin, 0.0, maxOff);
-    if (std::fabs(target - cur) < 4.0) return ALIGN_DONE;  // déjà en place
+    if (std::fabs(target - cur) < 4.0) return ALIGN_DONE;  // already in place
     sp->SetScrollPercent(-1.0 /* UIA_ScrollPatternNoScroll */, target / maxOff * 100.0);
     WaitScrollSettled(sp.Get());
     return ALIGN_MOVED;
@@ -724,8 +727,8 @@ static void ScrollToCustomSettings(IUIAutomation* uia) {
     ComPtr<IUIAutomationCondition> anyId;
     if (raw.empty() || FAILED(uia->CreateOrConditionFromNativeArray(raw.data(), (int)raw.size(), &anyId))) return;
 
-    // Démarrage à froid : la page apparaît, puis la liste des applications se remplit (la page devient
-    // défilable plus tard, et peut revenir en haut). On réaligne jusqu'à ce que tout soit stable.
+    // Cold start: the page appears, then the app list fills in (the page becomes scrollable later,
+    // and may jump back to the top). Keep realigning until everything is stable.
     const ULONGLONG start = GetTickCount64();
     bool found = false;
     int stable = 0;
@@ -733,17 +736,17 @@ static void ScrollToCustomSettings(IUIAutomation* uia) {
         Sleep(found ? 400 : 250);
         AlignResult r = AlignCustomSection(uia, anyId.Get());
         if (r == ALIGN_NOT_FOUND) {
-            if (found) return;  // l'utilisateur a quitté la page ou fermé Paramètres
+            if (found) return;  // the user left the page or closed Settings
             continue;
         }
         if (!found) {
             found = true;
             stable = 0;
-            continue;  // laisser la mise en page démarrer avant de compter
+            continue;  // let the layout start before counting
         }
         stable = (r == ALIGN_MOVED) ? 0 : stable + 1;
         const ULONGLONG elapsed = GetTickCount64() - start;
-        // Aligné et stable : terminé. Jamais défilable (grande fenêtre) : on abandonne un peu plus tard.
+        // Aligned and stable: done. Never scrollable (large window): give up a bit later.
         if (stable >= 4 && elapsed > (r == ALIGN_DONE ? 2500u : 6000u)) return;
     }
 }
@@ -771,24 +774,24 @@ static void OpenGraphicsSettings() {
     }
 }
 
-// Panneau de configuration > Options d'alimentation (choix du plan : Utilisation normale / Balanced).
+// Control Panel > Power Options (where the Balanced plan can be selected).
 static void OpenPowerOptions() {
     AllowSetForegroundWindow(ASFW_ANY);
     ShellExecuteW(nullptr, L"open", L"control.exe", L"/name Microsoft.PowerOptions", nullptr, SW_SHOWNORMAL);
 }
 
-// ---------------------------------------------------------------- mises à jour des pilotes
+// ---------------------------------------------------------------- driver updates
 //
-// Chipset AMD — version installée : entrée "AMD Chipset Software" de la liste des programmes installés
-// (registre HKLM, lisible sans droits admin) ; dernière version : page officielle AMD, ligne
-// "AMD Chipset Drivers ... Revision Number x.xx.xx.xxx" (HTML statique).
-// Pilote graphique — voir la section GPU plus bas.
-// Une vérification toutes les 12 h, dans un thread, sans aucune donnée personnelle (User-Agent "CcdParkWidget/1.0").
+// AMD chipset — installed version: "AMD Chipset Software" entry of the installed programs list
+// (HKLM registry, readable without admin rights); latest version: official AMD page, line
+// "AMD Chipset Drivers ... Revision Number x.xx.xx.xxx" (static HTML).
+// Graphics driver — see the GPU section below.
+// One check every 12 h, on a worker thread, without any personal data (User-Agent "CcdParkWidget/1.0").
 
 struct ChipsetInfo {
     bool         checked = false;
-    std::wstring installed;   // vide = logiciel chipset AMD introuvable
-    std::wstring latest;      // vide = non lue (voir error)
+    std::wstring installed;   // empty = AMD chipset software not found
+    std::wstring latest;      // empty = not read (see error)
     std::wstring error;
     SYSTEMTIME   when{};
 };
@@ -796,7 +799,7 @@ struct ChipsetInfo {
 static ChipsetInfo   g_chip;
 static volatile LONG g_updateJob = 0;
 
-// Version de la première entrée de "Programmes installés" dont le nom commence par prefix ("" si absente).
+// Version of the first "Installed programs" entry whose name starts with prefix ("" if none).
 static std::wstring InstalledProgramVersion(const wchar_t* prefix) {
     const size_t prefixLen = wcslen(prefix);
     const REGSAM views[] = { KEY_WOW64_64KEY, KEY_WOW64_32KEY };
@@ -829,7 +832,7 @@ static std::wstring InstalledProgramVersion(const wchar_t* prefix) {
 
 static std::wstring InstalledChipsetVersion() { return InstalledProgramVersion(L"AMD Chipset"); }
 
-// Compare deux versions "a.b.c.d" numériquement : <0, 0 ou >0.
+// Compares two "a.b.c.d" versions numerically: <0, 0 or >0.
 static int CompareVersions(const std::wstring& a, const std::wstring& b) {
     const wchar_t *pa = a.c_str(), *pb = b.c_str();
     for (int part = 0; part < 6; ++part) {
@@ -875,7 +878,7 @@ static bool HttpGet(const std::wstring& url, std::string& body, std::wstring& er
                     body.resize(old + avail);
                     if (!WinHttpReadData(r, &body[old], avail, &read)) { body.resize(old); break; }
                     body.resize(old + read);
-                    if (body.size() > 8 * 1024 * 1024) break;  // garde-fou
+                    if (body.size() > 8 * 1024 * 1024) break;  // safety limit
                 }
                 ok = !body.empty();
                 if (!ok) error = L"empty response";
@@ -895,17 +898,17 @@ static bool HttpGet(const std::wstring& url, std::string& body, std::wstring& er
     return ok;
 }
 
-// Pages de pilotes AMD : cherche le nom du paquet (anchor) puis le premier "Revision Number" qui suit, et en
-// extrait le premier nombre "a.b.c[.d]" en sautant balises, entités HTML et texte ("Adrenalin 26.11.2 WHQL").
+// AMD driver pages: finds the package name (anchor), then the first "Revision Number" after it, and extracts
+// the first "a.b.c[.d]" number, skipping tags, HTML entities and text ("Adrenalin 26.11.2 WHQL").
 static std::wstring ParseAmdRevision(const std::string& html, const char* anchor) {
     for (size_t p = html.find(anchor); p != std::string::npos; p = html.find(anchor, p + 1)) {
-        size_t rev = html.find("Revision", p);     // "Revision Number" (l'espace peut être un &nbsp;)
+        size_t rev = html.find("Revision", p);     // "Revision Number" (the space may be an &nbsp;)
         if (rev == std::string::npos || rev - p > 3000) continue;
         size_t i = rev + 8;
         const size_t limit = std::min(html.size(), i + 1000);
         while (i < limit) {
             const char ch = html[i];
-            if (ch == '<' || ch == '&') {          // balise <...> ou entité &...;
+            if (ch == '<' || ch == '&') {          // <...> tag or &...; entity
                 size_t e = html.find(ch == '<' ? '>' : ';', i);
                 if (e == std::string::npos) break;
                 i = e + 1;
@@ -942,36 +945,36 @@ static bool ChipsetUpdateAvailable(const ChipsetInfo& c) {
     return !c.installed.empty() && !c.latest.empty() && CompareVersions(c.latest, c.installed) > 0;
 }
 
-// ---------------------------------------------------------------- pilote graphique (AMD ou NVIDIA)
+// ---------------------------------------------------------------- graphics driver (AMD or NVIDIA)
 //
-// Carte : adaptateurs d'affichage présents (SetupAPI, sans droits admin). Si une NVIDIA est présente elle est
-// retenue (l'iGPU du Ryzen est une Radeon : avec une GeForce, c'est elle la carte de jeu).
-// Version installée : clé du pilote de la carte. NVIDIA : version Windows convertie (32.0.16.2147 -> 621.47) ;
-// AMD : valeur RadeonSoftwareVersion (version Adrenalin, ex. 26.11.2).
-// Dernière version : NVIDIA -> API officielle (JSON) ; AMD -> page Radeon officielle, "AMD Software: Adrenalin Edition".
+// Card: present display adapters (SetupAPI, no admin rights). If an NVIDIA card is present, it is the one
+// checked (the Ryzen iGPU is a Radeon: next to a GeForce, the GeForce is the gaming card).
+// Installed version: the card's driver key. NVIDIA: converted Windows version (32.0.16.2147 -> 621.47);
+// AMD: RadeonSoftwareVersion value (Adrenalin version, e.g. 26.11.2).
+// Latest version: NVIDIA -> official API (JSON); AMD -> official Radeon page, "AMD Software: Adrenalin Edition".
 
 enum GpuVendor { GPU_NONE, GPU_AMD, GPU_NVIDIA };
 
 struct GpuInstalled {
     GpuVendor    vendor = GPU_NONE;
-    std::wstring name;         // ex. "NVIDIA GeForce RTX 4090"
-    std::wstring version;      // numérotation du constructeur ; vide = inconnue
-    std::wstring winVersion;   // version Windows du pilote (diagnostic)
+    std::wstring name;         // e.g. "NVIDIA GeForce RTX 4090"
+    std::wstring version;      // vendor numbering; empty = unknown
+    std::wstring winVersion;   // Windows driver version (diagnostics)
 };
 
 struct GpuCheckInfo {
     bool         checked = false;
-    GpuInstalled inst;                    // relue à chaque ouverture du menu
-    GpuVendor    latestFor = GPU_NONE;    // constructeur pour lequel "latest" a été lue
-    std::wstring latest;                  // vide = non lue (voir error)
-    std::wstring page;                    // page ouverte par "GPU driver update available"
+    GpuInstalled inst;                    // read again each time the menu opens
+    GpuVendor    latestFor = GPU_NONE;    // vendor "latest" was read for
+    std::wstring latest;                  // empty = not read (see error)
+    std::wstring page;                    // page opened by "GPU driver update available"
     std::wstring error;
     SYSTEMTIME   when{};
 };
 
 static GpuCheckInfo g_gpu;
 
-// GUID_DEVCLASS_DISPLAY (défini ici pour éviter INITGUID / devguid.h).
+// GUID_DEVCLASS_DISPLAY (defined here to avoid INITGUID / devguid.h).
 static const GUID kDisplayClassGuid = { 0x4d36e968, 0xe325, 0x11ce, { 0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18 } };
 
 static std::wstring RegStr(HKEY k, const wchar_t* name) {
@@ -988,7 +991,7 @@ static bool ContainsNoCase(std::wstring s, const wchar_t* what) {
     return s.find(w) != std::wstring::npos;
 }
 
-// "a.b[.c...]" : chiffres et points, commence par un chiffre, au moins un point.
+// "a.b[.c...]": digits and dots, starts with a digit, at least one dot.
 static bool IsVersionString(const std::wstring& v) {
     if (v.empty() || v.size() > 20 || !iswdigit(v[0])) return false;
     bool dot = false;
@@ -999,8 +1002,8 @@ static bool IsVersionString(const std::wstring& v) {
     return dot;
 }
 
-// Version Windows d'un pilote NVIDIA -> version NVIDIA : les 5 derniers chiffres des deux dernières parties.
-// 32.0.16.2147 -> 621.47 ; 32.0.15.6094 -> 560.94.
+// Windows version of an NVIDIA driver -> NVIDIA version: the last 5 digits of the last two parts.
+// 32.0.16.2147 -> 621.47; 32.0.15.6094 -> 560.94.
 static std::wstring NvidiaVersion(const std::wstring& win) {
     unsigned a = 0, b = 0, c = 0, d = 0;
     if (swscanf_s(win.c_str(), L"%u.%u.%u.%u", &a, &b, &c, &d) != 4 || d > 9999) return L"";
@@ -1043,12 +1046,12 @@ static GpuInstalled InstalledGpu() {
                                                   sizeof(desc) - sizeof(wchar_t), nullptr))
                 g.name = desc;
         }
-        // NVIDIA d'abord (carte de jeu à côté de l'iGPU Radeon), puis une carte dont la version est connue.
+        // NVIDIA first (gaming card next to the Radeon iGPU), then a card whose version is known.
         const int rank = 1 + (g.vendor == GPU_NVIDIA ? 2 : 0) + (g.version.empty() ? 0 : 1);
         if (rank > bestRank) { best = g; bestRank = rank; }
     }
     SetupDiDestroyDeviceInfoList(set);
-    if (best.vendor == GPU_AMD && best.version.empty()) {  // secours : entrée "AMD Software" des programmes installés
+    if (best.vendor == GPU_AMD && best.version.empty()) {  // fallback: "AMD Software" entry of the installed programs
         std::wstring v = InstalledProgramVersion(L"AMD Software");
         unsigned major = 0;
         if (IsVersionString(v) && swscanf_s(v.c_str(), L"%u.", &major) == 1 && major >= 18 && major < 100) best.version = v;
@@ -1056,7 +1059,7 @@ static GpuInstalled InstalledGpu() {
     return best;
 }
 
-// Valeur texte d'une clé JSON simple ("key" : "value"), sans échappements autres que \/.
+// String value of a simple JSON key ("key" : "value"), with no escapes other than \/.
 static std::string JsonStr(const std::string& j, const char* key) {
     const std::string k = std::string("\"") + key + "\"";
     size_t p = j.find(k);
@@ -1072,7 +1075,7 @@ static std::string JsonStr(const std::string& j, const char* key) {
     return v;
 }
 
-// URL reçue du réseau : ouverte seulement si elle reste sur le site attendu et ne contient rien d'exotique.
+// URL received from the network: only opened if it stays on the expected site and contains nothing unusual.
 static bool IsSafeUrl(const std::string& url, const char* prefix) {
     if (url.size() > 300 || url.compare(0, strlen(prefix), prefix) != 0) return false;
     for (char c : url)
@@ -1093,7 +1096,7 @@ static GpuCheckInfo CheckGpu() {
             const std::wstring wv(v.begin(), v.end());
             if (JsonStr(body, "Success") == "1" && IsVersionString(wv)) g.latest = wv;
             else g.error = L"version not found in NVIDIA's answer (API changed?)";
-            if (IsSafeUrl(url, "https://www.nvidia.com/")) g.page.assign(url.begin(), url.end());  // page de ce pilote
+            if (IsSafeUrl(url, "https://www.nvidia.com/")) g.page.assign(url.begin(), url.end());  // this driver's page
         }
     } else if (g.inst.vendor == GPU_AMD) {
         g.page = g_cfg.radeonPage;
@@ -1102,7 +1105,7 @@ static GpuCheckInfo CheckGpu() {
             if (g.latest.empty()) g.error = L"version not found on the AMD page (page layout changed?)";
         }
     } else {
-        g.error = L"no AMD or NVIDIA graphics card found";  // aucune requête envoyée
+        g.error = L"no AMD or NVIDIA graphics card found";  // no request sent
     }
     if (!g.latest.empty()) g.latestFor = g.inst.vendor;
     return g;
@@ -1138,7 +1141,7 @@ static std::wstring GpuDiagnostic(const GpuCheckInfo& g) {
     return t;
 }
 
-// ---------------------------------------------------------------- vérification en arrière-plan
+// ---------------------------------------------------------------- background check
 
 struct UpdateResult {
     bool         chipDone = false, gpuDone = false;
@@ -1150,7 +1153,7 @@ static DWORD WINAPI UpdateThread(LPVOID hwnd) {
     auto* r = new UpdateResult;
     if (g_cfg.chipsetCheck) { r->chip = CheckChipset(); r->chipDone = true; }
     if (g_cfg.gpuCheck)     { r->gpu = CheckGpu();      r->gpuDone = true; }
-    if (!PostMessageW((HWND)hwnd, WM_APP_UPDATES, 0, (LPARAM)r)) delete r;  // la fenêtre reçoit et libère
+    if (!PostMessageW((HWND)hwnd, WM_APP_UPDATES, 0, (LPARAM)r)) delete r;  // the window takes ownership
     InterlockedExchange(&g_updateJob, 0);
     return 0;
 }
@@ -1180,20 +1183,20 @@ static std::wstring ChipsetDiagnostic(const ChipsetInfo& c) {
     return t;
 }
 
-// ---------------------------------------------------------------- fenêtre
+// ---------------------------------------------------------------- window
 
 static HWND          g_hwnd = nullptr;
 static HWINEVENTHOOK g_fgHook = nullptr;
 static bool          g_demo = false;
 static int           g_demoTick = 0;
-static bool          g_busy = false;       // menu ou boîte de dialogue ouverts
+static bool          g_busy = false;       // menu or dialog box open
 static bool          g_dragging = false;
-static bool          g_clickArmed = false;  // bouton gauche enfoncé sur le texte verrouillé
+static bool          g_clickArmed = false;  // left button pressed on the locked text
 static POINT         g_dragOff{};
 static int           g_w = 0, g_h = 0;
 static State         g_state = ST_NODATA;
 
-// Construit le tracé du texte (centré dans une boîte de taille fixe) et la taille de cette boîte.
+// Builds the text outline (placed in a fixed-size box) and the size of that box.
 static void BuildLabel(State st, UINT dpi, GraphicsPath& path, int& W, int& H, float& outline) {
     const float emPx = kSizesPt[g_cfg.size] * dpi / 72.f;
     outline = std::max(1.5f, emPx * 0.11f);
@@ -1208,7 +1211,7 @@ static void BuildLabel(State st, UINT dpi, GraphicsPath& path, int& W, int& H, f
     }
     const StringFormat* fmt = StringFormat::GenericTypographic();
 
-    // Boîte de taille fixe (la plus large des étiquettes) : le texte ne "saute" pas en changeant d'état.
+    // Fixed-size box (the widest of the labels): the text does not "jump" when the state changes.
     float maxW = 0, maxH = 0;
     for (int i = 0; i < ST_COUNT; ++i) {
         GraphicsPath p;
@@ -1224,14 +1227,14 @@ static void BuildLabel(State st, UINT dpi, GraphicsPath& path, int& W, int& H, f
     path.AddString(g_labelText[st].c_str(), -1, fam, style, emPx, PointF(0, 0), fmt);
     RectF cb;
     path.GetBounds(&cb);
-    // Aligné à droite : le bord droit du texte est toujours au même endroit, les textes plus courts
-    // "poussent" vers la gauche. Centré verticalement.
+    // Right-aligned: the right edge of the text is always at the same place, shorter texts
+    // end at the same edge. Vertically centered.
     Matrix m;
     m.Translate(std::round(W - pad - cb.Width - cb.X), std::round((H - cb.Height) / 2.f - cb.Y));
     path.Transform(&m);
 }
 
-// Contour sombre semi-opaque + remplissage couleur : lisible sur fond clair comme sur fond sombre.
+// Semi-opaque dark outline + colored fill: readable on light and dark backgrounds alike.
 static void PaintLabel(Graphics& g, GraphicsPath& path, float outline, State st) {
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
@@ -1243,8 +1246,8 @@ static void PaintLabel(Graphics& g, GraphicsPath& path, float outline, State st)
     g.FillPath(&brush, &path);
 }
 
-// Dessine l'état courant ; la fenêtre est placée par son bord DROIT (right) et son bord haut (y),
-// pour que changer de texte, de taille ou d'écran ne déplace jamais le bord droit du texte.
+// Draws the current state; the window is placed by its RIGHT edge (right) and top edge (y), so that
+// changing the text, size or screen never moves the right edge of the text.
 static void Render(int right, int y) {
     UINT dpi = GetDpiForWindow(g_hwnd);
     if (!dpi) dpi = 96;
@@ -1270,9 +1273,9 @@ static void Render(int right, int y) {
         {
             Bitmap bmp(W, H, W * 4, PixelFormat32bppPARGB, (BYTE*)bits);
             Graphics g(&bmp);
-            // Alpha = 0 : les clics traversent (la boîte est aussi large que le plus long texte et peut
-            // recouvrir des icônes de la barre des tâches). Alpha = 1 autour du texte affiché : invisible
-            // mais cliquable, sinon seuls les pixels des lettres capteraient la souris.
+            // Alpha = 0: clicks go through (the box is as wide as the longest text and may cover
+            // taskbar icons). Alpha = 1 around the displayed text: invisible but clickable, otherwise
+            // only the pixels of the letters would catch the mouse.
             g.Clear(Color(0, 0, 0, 0));
             RectF tb;
             path.GetBounds(&tb);
@@ -1297,7 +1300,7 @@ static void Render(int right, int y) {
     g_h = H;
 }
 
-// --render <fichier.png> : aperçu de tous les états sur fond sombre et fond clair (sert aux tests).
+// --render <file.png>: preview of every state on a dark and a light background (used for tests and docs).
 static int RenderPreview(const wchar_t* file) {
     const UINT dpi = 144;
     GraphicsPath probe;
@@ -1336,7 +1339,7 @@ static void SavePosition() {
     SaveSettings();
 }
 
-// Si la position sauvegardée n'est plus sur un écran (écran débranché…), on revient en haut au centre de l'écran principal.
+// If the saved position is no longer on a screen (monitor unplugged...), go back to the top center of the primary screen.
 static void EnsureOnScreen(bool forceDefault) {
     RECT r;
     GetWindowRect(g_hwnd, &r);
@@ -1349,12 +1352,65 @@ static void EnsureOnScreen(bool forceDefault) {
     Render(x + g_w, y);
 }
 
+// ---------------------------------------------------------------- hiding over VM windows
+//
+// The widget stays on top of everything, including a Hyper-V virtual machine window (vmconnect.exe) when the
+// widget runs on the host. While the foreground window belongs to one of the HideOver programs and covers the
+// widget, the widget hides; it comes back as soon as another window is in front or the VM window moves away.
+
+static bool g_hiddenOver = false;
+
+static std::wstring ProcessExeName(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return L"";
+    wchar_t path[MAX_PATH * 2];
+    DWORD n = ARRAYSIZE(path);
+    std::wstring name;
+    if (QueryFullProcessImageNameW(h, 0, path, &n)) {
+        const wchar_t* slash = wcsrchr(path, L'\\');
+        name = slash ? slash + 1 : path;
+    }
+    CloseHandle(h);
+    return name;
+}
+
+// true if exe is in the HideOver list ("vmconnect.exe; mstsc.exe", case-insensitive).
+static bool InHideOverList(const std::wstring& exe) {
+    const std::wstring& list = g_cfg.hideOver;
+    if (exe.empty()) return false;
+    for (size_t pos = 0; pos <= list.size();) {
+        size_t end = list.find_first_of(L";,", pos);
+        if (end == std::wstring::npos) end = list.size();
+        const std::wstring item = Trim(list.substr(pos, end - pos));
+        if (!item.empty() && _wcsicmp(item.c_str(), exe.c_str()) == 0) return true;
+        pos = end + 1;
+    }
+    return false;
+}
+
+// true if fg belongs to a HideOver program and overlaps the widget.
+static bool ShouldHideOver(HWND fg) {
+    if (g_cfg.hideOver.empty() || !fg || !g_hwnd || fg == g_hwnd || IsIconic(fg)) return false;
+    RECT fr, wr, both;
+    if (!GetWindowRect(fg, &fr) || !GetWindowRect(g_hwnd, &wr) || !IntersectRect(&both, &fr, &wr)) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    return pid && pid != GetCurrentProcessId() && InHideOverList(ProcessExeName(pid));
+}
+
+static void UpdateVisibility(HWND fg) {
+    const bool hide = ShouldHideOver(fg);
+    if (hide == g_hiddenOver) return;
+    g_hiddenOver = hide;
+    ShowWindow(g_hwnd, hide ? SW_HIDE : SW_SHOWNOACTIVATE);
+}
+
 static void BringToTop() {
-    if (g_busy || g_dragging || !g_hwnd) return;
+    if (g_busy || g_dragging || g_hiddenOver || !g_hwnd) return;
     SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
-static std::wstring FormatLpList(const Snapshot& s, const std::vector<int>& idx, int filter /*0 tous, 1 API, 2 PDH*/) {
+static std::wstring FormatLpList(const Snapshot& s, const std::vector<int>& idx, int filter /*0 all, 1 API, 2 PDH*/) {
     std::vector<int> nums;
     for (int i : idx) {
         const LpInfo& lp = s.lps[i];
@@ -1416,7 +1472,7 @@ static std::wstring DiagnosticText() {
         t += L"\r\nLabels file: ";
         t += g_labelsPath;
     }
-    // Pilote chipset : dernier résultat connu (le widget vérifie en arrière-plan), version installée relue.
+    // Drivers: last known result (the widget checks in the background), installed versions read again.
     ChipsetInfo chip = g_chip;
     chip.installed = InstalledChipsetVersion();
     t += L"\r\n\r\n" + ChipsetDiagnostic(chip);
@@ -1433,9 +1489,9 @@ static void ShowDiagnostic() {
     g_busy = false;
 }
 
-// --dump <fichier> : écrit le diagnostic (UTF-8) dans un fichier et quitte, sans afficher de fenêtre.
+// --dump <file>: writes the diagnostics (UTF-8) to a file and exits, without showing any window.
 static int DumpDiagnostic(const wchar_t* path) {
-    if (g_cfg.chipsetCheck) g_chip = CheckChipset();   // sans fenêtre : vérifications immédiates et synchrones
+    if (g_cfg.chipsetCheck) g_chip = CheckChipset();   // no window: immediate, synchronous checks
     if (g_cfg.gpuCheck)     g_gpu = CheckGpu();
     std::wstring t = DiagnosticText();
     int n = WideCharToMultiByte(CP_UTF8, 0, t.c_str(), (int)t.size(), nullptr, 0, nullptr, nullptr);
@@ -1457,7 +1513,7 @@ static void Tick() {
         st = TakeSnapshot(g_cfg.source == SRC_PDH).state;
     }
     bool redraw = st != g_state;
-    if (LabelsChanged()) {   // labels.ini modifié : rechargement à chaud
+    if (LabelsChanged()) {   // labels.ini changed: live reload
         LoadLabels();
         redraw = true;
     }
@@ -1465,6 +1521,7 @@ static void Tick() {
         g_state = st;
         RenderInPlace();
     }
+    UpdateVisibility(GetForegroundWindow());   // also catches a VM window moved over / away from the widget
     BringToTop();
 }
 
@@ -1473,8 +1530,8 @@ static void ShowMenu() {
     HMENU mSize = CreatePopupMenu();
     HMENU mSrc = CreatePopupMenu();
 
-    // En tête, séparées du reste : seulement si les deux versions sont connues et qu'une plus récente est publiée.
-    // Les versions installées sont relues ici (registre, instantané) : l'entrée disparaît dès la mise à jour faite.
+    // At the top, separated from the rest: only when both versions are known and a newer one is published.
+    // Installed versions are read again here (registry, instant): the entry goes away once the update is installed.
     if (g_chip.checked) g_chip.installed = InstalledChipsetVersion();
     if (g_gpu.checked)  g_gpu.inst = InstalledGpu();
     bool anyUpdate = false;
@@ -1510,7 +1567,7 @@ static void ShowMenu() {
     UINT cmd = (UINT)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, g_hwnd, nullptr);
     PostMessageW(g_hwnd, WM_NULL, 0, 0);
     g_busy = false;
-    DestroyMenu(m);  // détruit aussi les sous-menus
+    DestroyMenu(m);  // also destroys the submenus
 
     switch (cmd) {
     case ID_CHIPSET:
@@ -1536,7 +1593,7 @@ static void ShowMenu() {
         Tick();
         break;
     case ID_LABELS:
-        if (GetFileAttributesW(g_labelsPath.c_str()) == INVALID_FILE_ATTRIBUTES) LoadLabels();  // recrée le fichier s'il a été supprimé
+        if (GetFileAttributesW(g_labelsPath.c_str()) == INVALID_FILE_ATTRIBUTES) LoadLabels();  // recreates the file if it was deleted
         ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g_labelsPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
         break;
     case ID_AUTOSTART:
@@ -1553,17 +1610,20 @@ static void ShowMenu() {
 }
 
 static void CALLBACK OnForegroundChanged(HWINEVENTHOOK, DWORD, HWND hwnd, LONG, LONG, DWORD, DWORD) {
-    // Un clic sur la barre des tâches la repasse devant : on reprend la main immédiatement.
-    if (hwnd != g_hwnd) BringToTop();
+    // A click on the taskbar brings it to the front: take the top spot back right away,
+    // or hide if the new foreground window is a VM window covering the widget.
+    if (hwnd == g_hwnd) return;
+    UpdateVisibility(hwnd);
+    BringToTop();
 }
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_MOUSEACTIVATE:
-        return MA_NOACTIVATE;  // ne vole jamais le focus
+        return MA_NOACTIVATE;  // never steals focus
 
     case WM_SETCURSOR:
-        // Verrouillé : main (clic = Paramètres > Graphiques) ; déverrouillé : flèches de déplacement.
+        // Locked: hand (click = open settings); unlocked: move arrows.
         SetCursor(LoadCursorW(nullptr, g_cfg.locked ? IDC_HAND : IDC_SIZEALL));
         return TRUE;
 
@@ -1595,7 +1655,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_dragging) {
             ReleaseCapture();
         } else if (g_clickArmed) {
-            // Clic complet = bouton relâché au-dessus du texte (on peut annuler en sortant avant de relâcher).
+            // Full click = button released over the text (moving away before releasing cancels it).
             g_clickArmed = false;
             ReleaseCapture();
             POINT pt;
@@ -1603,7 +1663,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             GetCursorPos(&pt);
             GetWindowRect(hwnd, &r);
             if (g_cfg.locked && PtInRect(&r, pt)) {
-                if (g_state == ST_PERF) OpenPowerOptions();   // pour repasser en Balanced
+                if (g_state == ST_PERF) OpenPowerOptions();   // to switch back to Balanced
                 else                    OpenGraphicsSettings();
             }
         }
@@ -1626,7 +1686,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kTimerId) Tick();
         if (wp == kUpdateTimerId) {
             StartUpdateCheck(hwnd);
-            SetTimer(hwnd, kUpdateTimerId, kUpdateEveryMs, nullptr);  // ensuite toutes les 12 h
+            SetTimer(hwnd, kUpdateTimerId, kUpdateEveryMs, nullptr);  // then every 12 h
         }
         return 0;
 
@@ -1638,7 +1698,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_DPICHANGED:
-        RenderInPlace();  // changement d'écran : on redessine à la nouvelle échelle, sans bouger
+        RenderInPlace();  // moved to another screen: redraw at the new scale, without moving
         return 0;
 
     case WM_DISPLAYCHANGE:
@@ -1652,7 +1712,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-// ---------------------------------------------------------------- point d'entrée
+// ---------------------------------------------------------------- entry point
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     g_demo = cmdLine && wcsstr(cmdLine, L"--demo") != nullptr;
@@ -1672,13 +1732,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
         }
         if (argv) LocalFree(argv);
     }
-    if (openGraphics) {   // même action que le clic gauche en mode verrouillé, sans widget
+    if (openGraphics) {   // same action as a left click in locked mode, without the widget
         ShellExecuteW(nullptr, L"open", kGraphicsUri, nullptr, nullptr, SW_SHOWNORMAL);
         g_scrollJob = 1;
         ScrollThread(nullptr);
         return 0;
     }
-    if (openPower) {      // action du clic gauche quand "PERFORMANCE MODE ACTIVE" est affiché
+    if (openPower) {      // left-click action when "PERFORMANCE MODE ACTIVE" is shown
         OpenPowerOptions();
         return 0;
     }
@@ -1720,7 +1780,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     const bool hasLegacy = g_cfg.legacyX != INT_MIN;
     const bool hasPos    = g_cfg.y != INT_MIN && (hasRight || hasLegacy);
     const int  y0        = hasPos ? g_cfg.y : 0;
-    // Fenêtre créée (1 px) là où elle doit apparaître : GetDpiForWindow donne alors le DPI du bon écran.
+    // Window created (1 px) where it must appear: GetDpiForWindow then returns the DPI of the right screen.
     const int  probeX    = !hasPos ? 0 : hasRight ? g_cfg.right - 1 : g_cfg.legacyX;
     g_hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                              wc.lpszClassName, kAppName, WS_POPUP, probeX, y0, 1, 1,
@@ -1736,8 +1796,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     if (hasPos && hasRight) {
         Render(g_cfg.right, y0);
     } else if (hasPos) {
-        // Ancien format (bord gauche) : on garde la boîte au même endroit, puis on enregistre le bord droit.
-        Render(g_cfg.legacyX + 1, y0);          // calcule la largeur
+        // Old format (left edge): keep the box at the same place, then save the right edge.
+        Render(g_cfg.legacyX + 1, y0);          // computes the width
         Render(g_cfg.legacyX + g_w, y0);
         if (!g_demo) SavePosition();
     } else {
@@ -1745,6 +1805,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     }
     EnsureOnScreen(!hasPos);
     ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
+    UpdateVisibility(GetForegroundWindow());
     BringToTop();
 
     SetTimer(g_hwnd, kTimerId, kPollMs, nullptr);

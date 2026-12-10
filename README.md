@@ -25,6 +25,8 @@ happened. Now something does.
   (AMD Radeon or NVIDIA GeForce) is out, and opens the official download page.
 - **Put it anywhere**: drag it anywhere, even over the taskbar, then lock it. It comes back to the same spot
   after a reboot.
+- **Stays out of your VMs**: it hides while a Hyper-V virtual machine window covers it, and comes back when you
+  leave the VM.
 - **Your words**: rename every state in a small text file. Changes show up instantly. Three text sizes.
 - **Featherweight**: one ~260 KB native exe, no runtime to install, no admin rights, about 0.02 % of one CPU core
   and ~5 MB of RAM. It never steals focus and has no taskbar button.
@@ -46,7 +48,8 @@ To update, run the new `Install.ps1`: your position, settings and labels are kep
   and driver updates when available.
 - **Left-click** (position locked) to open the matching Windows settings page.
 
-Labels are in `%APPDATA%\CcdParkWidget\labels.ini`, settings in `settings.ini` next to it.
+Labels are in `%APPDATA%\CcdParkWidget\labels.ini`, settings in `settings.ini` next to it. To also hide the
+widget over other apps, add them to `HideOver` (for example `HideOver=vmconnect.exe;mstsc.exe` for Remote Desktop).
 
 ## Privacy
 
@@ -62,3 +65,7 @@ Windows 11 64-bit (Windows 10 should work too). Made for the Ryzen 9 9950X3D. Ot
 ## Build from source
 
 Install Visual Studio 2022 (or Build Tools 2022) with *Desktop development with C++*, then run `build.cmd`.
+
+## License
+
+[MIT](LICENSE)
