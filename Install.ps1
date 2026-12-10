@@ -92,7 +92,7 @@ try {
     } elseif (Test-Admin) {
         Write-Host "Start it from $Exe as your normal user (it does not need administrator rights)."
     } else {
-        Start-Process -FilePath $Exe
+        Start-Process -FilePath $Exe -WorkingDirectory $Destination   # not this folder: it would stay in use
         Write-Host 'Widget started. Right-click it for options.'
     }
 } catch {

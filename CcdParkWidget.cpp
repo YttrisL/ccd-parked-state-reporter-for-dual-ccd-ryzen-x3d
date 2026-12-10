@@ -1850,6 +1850,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
         return rc;
     }
 
+    // Work from the exe's own folder, never from the one it was started from (e.g. the extracted download):
+    // a process keeps its current folder in use, so that folder could not be renamed or deleted.
+    {
+        std::wstring dir = ExePath();
+        const size_t slash = dir.find_last_of(L'\\');
+        if (slash != std::wstring::npos) SetCurrentDirectoryW(dir.substr(0, slash + 1).c_str());
+    }
+
     HANDLE mutex = nullptr;
     if (!g_demo) {
         mutex = CreateMutexW(nullptr, FALSE, L"Local\\CcdParkWidget.SingleInstance");
