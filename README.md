@@ -29,7 +29,7 @@ on a single monitor.
 - **Put it anywhere**: drag it anywhere, even over the taskbar, then lock it. It comes back to the same spot
   after a reboot.
 - **App exceptions**: list the apps it shouldn't stay on top of. When one of them is in front of the widget, the
-  widget steps aside. Hyper-V virtual machine windows are on the list by default.
+  widget steps aside.
 - **Your words**: rename every state in a small text file. Changes show up instantly. Three text sizes.
 - **Featherweight**: one ~260 KB native exe, no runtime to install, no admin rights, about 0.02 % of one CPU core
   and ~5 MB of RAM. It never steals focus and has no taskbar button.
@@ -41,8 +41,8 @@ on a single monitor.
    (asks for admin rights) and starts it.
 3. Right-click the text → **Start with Windows**.
 
-Rather not install anything? Just run `CcdParkWidget.exe` from wherever you like.
-To update, run the new `Install.ps1`: your position, settings and labels are kept.
+Rather not install anything, or don't want to go through elevation? Just run `CcdParkWidget.exe` from wherever you like.
+To update, simply run the latest `Install.ps1` again: your position, settings and labels are kept.
 
 ## Use
 
