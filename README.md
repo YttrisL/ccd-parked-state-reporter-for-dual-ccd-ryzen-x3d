@@ -47,8 +47,8 @@ To update, simply run the latest `Install.ps1` again: your position, settings an
 ## Use
 
 - **Drag** the text to move it.
-- **Right-click** for the menu: lock position, text size, edit labels, start with Windows, diagnostics, exit,
-  and driver updates when available.
+- **Right-click** for the menu: open Resource Monitor (its *CPU* tab shows every core, parked or not), lock
+  position, text size, edit labels, start with Windows, diagnostics, exit, and driver updates when available.
 - **Left-click** (position locked) to open the matching Windows settings page.
 
 Labels are in `%APPDATA%\CcdParkWidget\labels.ini`, settings in `settings.ini` next to it. App exceptions go in

@@ -97,6 +97,7 @@ enum Source { SRC_CPUSETS = 0, SRC_PDH = 1 };
 enum MenuId {
     ID_CHIPSET = 5,
     ID_GPU = 6,
+    ID_RESMON = 7,
     ID_LOCK = 1,
     ID_SIZE0 = 10, ID_SIZE1, ID_SIZE2,
     ID_SRC_API = 20, ID_SRC_PDH,
@@ -1544,6 +1545,8 @@ static void ShowMenu() {
         anyUpdate = true;
     }
     if (anyUpdate) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, ID_RESMON, L"Open Resource Monitor");   // its CPU tab shows each core, parked or not
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g_cfg.locked ? MF_CHECKED : 0), ID_LOCK, L"Lock position");
     AppendMenuW(mSize, MF_STRING, ID_SIZE0, L"Small");
     AppendMenuW(mSize, MF_STRING, ID_SIZE1, L"Medium");
@@ -1578,6 +1581,16 @@ static void ShowMenu() {
         AllowSetForegroundWindow(ASFW_ANY);
         ShellExecuteW(nullptr, L"open", g_gpu.page.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         break;
+    case ID_RESMON: {
+        // Full path: never picks up a resmon.exe from the current folder. ShellExecute (not CreateProcess)
+        // because Resource Monitor runs elevated: Windows handles the elevation.
+        wchar_t sys[MAX_PATH];
+        UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+        if (n == 0 || n >= MAX_PATH) break;
+        AllowSetForegroundWindow(ASFW_ANY);
+        ShellExecuteW(nullptr, L"open", (std::wstring(sys) + L"\\resmon.exe").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        break;
+    }
     case ID_LOCK:
         g_cfg.locked = !g_cfg.locked;
         SaveSettings();
