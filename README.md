@@ -32,7 +32,7 @@ on a single monitor.
 - **App exceptions**: list the apps it shouldn't stay on top of. When one of them is in front of the widget, the
   widget steps aside.
 - **Your words, your colors**: rename every state and pick its color in a small text file. Changes show up
-  instantly. Three text sizes.
+  instantly. Three text sizes, aligned left, center or right.
 - **Blends into your taskbar** (optional): the *Default* theme is bold outlined text, readable over anything.
   The *Windows 10* and *Windows 11* themes use the taskbar clock's own font, size and smoothing, without outline:
   *Medium* is the clock's size, *Small* and *Large* one step down and up. Their white text turns black on a light
@@ -54,7 +54,8 @@ Don't want it at startup? Untick **Start with Windows** in its right-click menu.
 
 - **Drag** the text to move it.
 - **Right-click** for the menu: open Resource Monitor (its *CPU* tab shows every core, parked or not), lock
-  position, theme, text size, edit settings, start with Windows, diagnostics, exit, and driver updates when available.
+  position, theme, text size, text align, edit settings, start with Windows, diagnostics, exit, and driver updates
+  when available.
 - **Left-click** (position locked) to open the matching Windows settings page.
 
 Labels and settings live in one file, `%APPDATA%\CcdParkWidget\settings.ini`: right-click → **Edit settings…**
@@ -63,6 +64,9 @@ opens it, and changes apply as soon as you save. Labels are under `[Labels]`, co
 add Remote Desktop).
 
 The theme is `Theme`: `Default`, `Windows10` or `Windows11` (also in the right-click menu).
+
+`TextAlign` places the text in the widget, which is as wide as its longest label: `Left`, `Center` (default) or
+`Right` (also in the right-click menu, under *Text align*).
 
 ## Privacy
 

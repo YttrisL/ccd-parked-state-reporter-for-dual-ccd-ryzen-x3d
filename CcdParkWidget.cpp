@@ -90,6 +90,9 @@ enum Theme { TH_DEFAULT = 0, TH_WIN10, TH_WIN11, TH_COUNT };
 static const wchar_t* kThemeKeys[TH_COUNT]  = { L"Default", L"Windows10", L"Windows11" };      // settings.ini
 static const wchar_t* kThemeNames[TH_COUNT] = { L"Default", L"Windows 10", L"Windows 11" };    // menu
 
+enum Align { AL_LEFT = 0, AL_CENTER, AL_RIGHT, AL_COUNT };                      // text inside the widget's box
+static const wchar_t* kAlignNames[AL_COUNT] = { L"Left", L"Center", L"Right" }; // settings.ini and menu
+
 enum State { ST_ALL = 0, ST_CCD1, ST_CCD0, ST_PERF, ST_NODATA, ST_COUNT };
 
 struct LabelDef { const wchar_t* key; const wchar_t* defText; BYTE r, g, b; };
@@ -112,6 +115,7 @@ enum MenuId {
     ID_LOCK = 1,
     ID_SIZE0 = 10, ID_SIZE1, ID_SIZE2,
     ID_THEME0 = 15,   // + Theme
+    ID_ALIGN0 = 60,   // + Align
     ID_SRC_API = 20, ID_SRC_PDH,
     ID_SETTINGS = 25,
     ID_AUTOSTART = 30,
@@ -125,12 +129,13 @@ static const wchar_t* kGraphicsUri = L"ms-settings:display-advancedgraphics";
 // ---------------------------------------------------------------- settings
 
 struct Settings {
-    int  right = INT_MIN;     // right edge of the box (the text is right-aligned)
+    int  right = INT_MIN;     // right edge of the box
     int  y = INT_MIN;         // top edge
     int  legacyX = INT_MIN;   // old format (left edge), converted on first start
     bool locked = false;
     int  size = 1;
     int  theme = TH_DEFAULT;
+    int  align = AL_CENTER;   // where the text sits in its box (as wide as the longest label)
     int  source = SRC_CPUSETS;
     int  threshold = 75;   // % of a CCD's logical processors that must be parked
     bool chipsetCheck = true;            // check for AMD chipset driver updates
@@ -185,6 +190,10 @@ static void LoadSettings() {
     g_cfg.theme = TH_DEFAULT;
     for (int i = 0; i < TH_COUNT; ++i)
         if (_wcsicmp(theme.c_str(), kThemeKeys[i]) == 0 || _wcsicmp(theme.c_str(), kThemeNames[i]) == 0) g_cfg.theme = i;
+    const std::wstring align = IniGetStr(L"TextAlign", L"Center");
+    g_cfg.align = AL_CENTER;
+    for (int i = 0; i < AL_COUNT; ++i)
+        if (_wcsicmp(align.c_str(), kAlignNames[i]) == 0) g_cfg.align = i;
     g_cfg.source    = IniGet(L"Source", SRC_CPUSETS) == SRC_PDH ? SRC_PDH : SRC_CPUSETS;
     g_cfg.threshold = std::clamp(IniGet(L"ParkedThresholdPercent", 75), 1, 100);
     g_cfg.chipsetCheck = IniGet(L"ChipsetCheck", 1) != 0;
@@ -205,6 +214,7 @@ static void SaveSettings() {
     IniSet(L"Locked", g_cfg.locked ? 1 : 0);
     IniSet(L"Size", g_cfg.size);
     WritePrivateProfileStringW(L"Widget", L"Theme", kThemeKeys[g_cfg.theme], g_iniPath.c_str());
+    WritePrivateProfileStringW(L"Widget", L"TextAlign", kAlignNames[g_cfg.align], g_iniPath.c_str());
     IniSet(L"Source", g_cfg.source);
     IniSet(L"ParkedThresholdPercent", g_cfg.threshold);
     IniSet(L"ChipsetCheck", g_cfg.chipsetCheck ? 1 : 0);
@@ -282,6 +292,8 @@ static const wchar_t kIniHeader[] =
     L"; ChipsetCheck, GpuCheck    0 turns the driver update checks off.\r\n"
     L"; Theme         Default, Windows10 or Windows11. The two Windows themes copy the font of the taskbar clock\r\n"
     L";               (no outline), and their white (#FFFFFF) turns black on a light taskbar.\r\n"
+    L"; TextAlign     Left, Center (default) or Right: where the text sits in the widget, which is as wide as\r\n"
+    L";               its longest label.\r\n"
     L"; Size          0 small, 1 medium, 2 large.\r\n";
 
 static bool IsEmptyFile(const std::wstring& path) {   // empty or byte-order mark only
@@ -1381,7 +1393,14 @@ static bool DrawClockLayout(HDC dc, int w, int h, UINT dpi, int x, int y, IDWrit
     return SUCCEEDED(target->EndDraw());
 }
 
-// Builds the label of state st in the current Windows theme: right-aligned in a box of fixed size, with the
+// Left edge of a text w wide in a box boxW wide that keeps pad free on each side, as TextAlign says.
+static float AlignedX(float boxW, float pad, float w) {
+    if (g_cfg.align == AL_LEFT) return pad;
+    if (g_cfg.align == AL_RIGHT) return boxW - pad - w;
+    return (boxW - w) / 2.f;
+}
+
+// Builds the label of state st in the current Windows theme: aligned in a box of fixed size, with the
 // clickable area already in it. false = it could not be drawn (the Default look is used instead).
 static bool BuildClockLabel(State st, UINT dpi, bool light, ClockLabel& out) {
     const float scale = dpi / 96.f;
@@ -1422,7 +1441,7 @@ static bool BuildClockLabel(State st, UINT dpi, bool light, ClockLabel& out) {
 
     const int pad = (int)std::lround(2 * scale);
     const int W = widest.cx + 2 * pad, H = widest.cy + 2 * pad;
-    const int x = W - pad - shown.cx, y = pad;
+    const int x = (int)AlignedX((float)W, (float)pad, (float)shown.cx), y = pad;
 
     BITMAPINFO bi{};
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -1448,8 +1467,9 @@ static bool BuildClockLabel(State st, UINT dpi, bool light, ClockLabel& out) {
     if (!ok) return false;
 
     // Alpha = 0: clicks go through. Alpha = 1 around the displayed text: invisible but clickable.
+    const int hitRight = std::min(W, x + (int)shown.cx + pad);
     for (int row = 0; row < H; ++row)
-        for (int col = std::max(0, x - pad); col < W; ++col) {
+        for (int col = std::max(0, x - pad); col < hitRight; ++col) {
             BYTE& alpha = out.px[((size_t)row * W + col) * 4 + 3];
             if (alpha == 0) alpha = 1;
         }
@@ -1502,10 +1522,10 @@ static void BuildLabel(State st, UINT dpi, GraphicsPath& path, int& W, int& H, f
     path.AddString(g_labelText[st].c_str(), -1, fam, style, emPx, PointF(0, 0), fmt);
     RectF cb;
     path.GetBounds(&cb);
-    // Right-aligned: the right edge of the text is always at the same place, shorter texts
-    // end at the same edge. Vertically centered.
+    // Placed as TextAlign says. The box does not move, so the text keeps its left edge, its center or its right edge
+    // when the state changes. Vertically centered.
     Matrix m;
-    m.Translate(std::round(W - pad - cb.Width - cb.X), std::round((H - cb.Height) / 2.f - cb.Y));
+    m.Translate(std::round(AlignedX((float)W, pad, cb.Width) - cb.X), std::round((H - cb.Height) / 2.f - cb.Y));
     path.Transform(&m);
 }
 
@@ -1522,7 +1542,7 @@ static void PaintLabel(Graphics& g, GraphicsPath& path, float outline, State st)
 }
 
 // Draws the current state; the window is placed by its RIGHT edge (right) and top edge (y), so that
-// changing the text, size or screen never moves the right edge of the text.
+// changing the text, size or screen never moves the right edge of the box.
 static void Render(int right, int y) {
     UINT dpi = GetDpiForWindow(g_hwnd);
     if (!dpi) dpi = 96;
@@ -1844,6 +1864,7 @@ static void ShowMenu() {
     HMENU m = CreatePopupMenu();
     HMENU mSize = CreatePopupMenu();
     HMENU mTheme = CreatePopupMenu();
+    HMENU mAlign = CreatePopupMenu();
     HMENU mSrc = CreatePopupMenu();
 
     // At the top, separated from the rest: only when both versions are known and a newer one is published.
@@ -1871,6 +1892,9 @@ static void ShowMenu() {
     AppendMenuW(mSize, MF_STRING, ID_SIZE2, L"Large");
     CheckMenuRadioItem(mSize, ID_SIZE0, ID_SIZE2, ID_SIZE0 + g_cfg.size, MF_BYCOMMAND);
     AppendMenuW(m, MF_POPUP, (UINT_PTR)mSize, L"Text size");
+    for (int i = 0; i < AL_COUNT; ++i) AppendMenuW(mAlign, MF_STRING, ID_ALIGN0 + i, kAlignNames[i]);
+    CheckMenuRadioItem(mAlign, ID_ALIGN0, ID_ALIGN0 + AL_COUNT - 1, ID_ALIGN0 + g_cfg.align, MF_BYCOMMAND);
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)mAlign, L"Text align");
     AppendMenuW(mSrc, MF_STRING, ID_SRC_API, L"Windows API (CPU Sets)");
     AppendMenuW(mSrc, MF_STRING, ID_SRC_PDH, L"Performance counters (Parking Status)");
     CheckMenuRadioItem(mSrc, ID_SRC_API, ID_SRC_PDH, ID_SRC_API + g_cfg.source, MF_BYCOMMAND);
@@ -1915,6 +1939,11 @@ static void ShowMenu() {
         break;
     case ID_THEME0 + TH_DEFAULT: case ID_THEME0 + TH_WIN10: case ID_THEME0 + TH_WIN11:
         g_cfg.theme = (int)cmd - ID_THEME0;
+        SaveSettings();
+        RenderInPlace();
+        break;
+    case ID_ALIGN0 + AL_LEFT: case ID_ALIGN0 + AL_CENTER: case ID_ALIGN0 + AL_RIGHT:
+        g_cfg.align = (int)cmd - ID_ALIGN0;
         SaveSettings();
         RenderInPlace();
         break;
