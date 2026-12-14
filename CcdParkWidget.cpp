@@ -24,6 +24,9 @@
 namespace Gdiplus { using std::min; using std::max; }
 #include <objidl.h>
 #include <gdiplus.h>
+#include <uxtheme.h>
+#include <d2d1.h>
+#include <dwrite_3.h>
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <powrprof.h>
@@ -45,6 +48,9 @@ namespace Gdiplus { using std::min; using std::max; }
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "uxtheme.lib")
+#pragma comment(lib, "d2d1.lib")
+#pragma comment(lib, "dwrite.lib")
 #pragma comment(lib, "pdh.lib")
 #pragma comment(lib, "powrprof.lib")
 #pragma comment(lib, "winhttp.lib")
@@ -80,6 +86,10 @@ static const wchar_t* kNvidiaDriversPage = L"https://www.nvidia.com/en-us/driver
 static const UINT     kPollMs   = 1000;
 static const float    kSizesPt[] = { 11.f, 14.f, 20.f };
 
+enum Theme { TH_DEFAULT = 0, TH_WIN10, TH_WIN11, TH_COUNT };
+static const wchar_t* kThemeKeys[TH_COUNT]  = { L"Default", L"Windows10", L"Windows11" };      // settings.ini
+static const wchar_t* kThemeNames[TH_COUNT] = { L"Default", L"Windows 10", L"Windows 11" };    // menu
+
 enum State { ST_ALL = 0, ST_CCD1, ST_CCD0, ST_PERF, ST_NODATA, ST_COUNT };
 
 struct LabelDef { const wchar_t* key; const wchar_t* defText; BYTE r, g, b; };
@@ -101,6 +111,7 @@ enum MenuId {
     ID_RESMON = 7,
     ID_LOCK = 1,
     ID_SIZE0 = 10, ID_SIZE1, ID_SIZE2,
+    ID_THEME0 = 15,   // + Theme
     ID_SRC_API = 20, ID_SRC_PDH,
     ID_SETTINGS = 25,
     ID_AUTOSTART = 30,
@@ -119,6 +130,7 @@ struct Settings {
     int  legacyX = INT_MIN;   // old format (left edge), converted on first start
     bool locked = false;
     int  size = 1;
+    int  theme = TH_DEFAULT;
     int  source = SRC_CPUSETS;
     int  threshold = 75;   // % of a CCD's logical processors that must be parked
     bool chipsetCheck = true;            // check for AMD chipset driver updates
@@ -169,6 +181,10 @@ static void LoadSettings() {
     g_cfg.y         = IniGet(L"Y", INT_MIN);
     g_cfg.locked    = IniGet(L"Locked", 0) != 0;
     g_cfg.size      = std::clamp(IniGet(L"Size", 1), 0, 2);
+    const std::wstring theme = IniGetStr(L"Theme", L"Default");
+    g_cfg.theme = TH_DEFAULT;
+    for (int i = 0; i < TH_COUNT; ++i)
+        if (_wcsicmp(theme.c_str(), kThemeKeys[i]) == 0 || _wcsicmp(theme.c_str(), kThemeNames[i]) == 0) g_cfg.theme = i;
     g_cfg.source    = IniGet(L"Source", SRC_CPUSETS) == SRC_PDH ? SRC_PDH : SRC_CPUSETS;
     g_cfg.threshold = std::clamp(IniGet(L"ParkedThresholdPercent", 75), 1, 100);
     g_cfg.chipsetCheck = IniGet(L"ChipsetCheck", 1) != 0;
@@ -188,6 +204,7 @@ static void SaveSettings() {
     if (g_cfg.y != INT_MIN) IniSet(L"Y", g_cfg.y);
     IniSet(L"Locked", g_cfg.locked ? 1 : 0);
     IniSet(L"Size", g_cfg.size);
+    WritePrivateProfileStringW(L"Widget", L"Theme", kThemeKeys[g_cfg.theme], g_iniPath.c_str());
     IniSet(L"Source", g_cfg.source);
     IniSet(L"ParkedThresholdPercent", g_cfg.threshold);
     IniSet(L"ChipsetCheck", g_cfg.chipsetCheck ? 1 : 0);
@@ -263,6 +280,8 @@ static const wchar_t kIniHeader[] =
     L"; HideOver      programs the widget hides behind when their window covers it, separated by ;\r\n"
     L";               e.g. vmconnect.exe;mstsc.exe for Hyper-V and Remote Desktop. Empty = never hide.\r\n"
     L"; ChipsetCheck, GpuCheck    0 turns the driver update checks off.\r\n"
+    L"; Theme         Default, Windows10 or Windows11. The two Windows themes copy the font of the taskbar clock\r\n"
+    L";               (no outline), and their white (#FFFFFF) turns black on a light taskbar.\r\n"
     L"; Size          0 small, 1 medium, 2 large.\r\n";
 
 static bool IsEmptyFile(const std::wstring& path) {   // empty or byte-order mark only
@@ -1240,6 +1259,205 @@ static std::wstring ChipsetDiagnostic(const ChipsetInfo& c) {
     return t;
 }
 
+// ---------------------------------------------------------------- Windows 10 / Windows 11 themes
+//
+// The taskbar clock's own font, size and smoothing, without outline. Medium is the clock's size; Small and Large are
+// the same style, one step down and up. Windows 10: Segoe UI drawn by the theme engine (DrawThemeTextEx). Windows 11:
+// Segoe UI Variable drawn by DirectWrite, with fixed-width digits. Both smooth in shades of gray and give real
+// transparency, so the text sits on the taskbar the way the clock does. Their DLLs are only loaded for these themes.
+
+static const float kClockPx[] = { 11.f, 12.f, 14.f };   // text size at 100 % scaling (the clock is 12)
+
+// The label box in a Windows theme, ready to be copied into the layered window.
+struct ClockLabel {
+    int W = 0, H = 0;          // same size for every state: the widest label
+    std::vector<BYTE> px;      // W x H premultiplied BGRA
+};
+
+// true when the taskbar is in light mode: the clock is then written in black.
+static bool TaskbarIsLight() {
+    DWORD v = 0, size = sizeof(v);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &size) == ERROR_SUCCESS && v != 0;
+}
+
+// Windows 10 clock: Segoe UI, drawn by the theme engine.
+class ThemeText {
+public:
+    explicit ThemeText(float px)
+        : theme_(OpenThemeData(nullptr, L"Window")),
+          font_(CreateFontW(-std::lround(px), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                            CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH, L"Segoe UI")) {}
+    ~ThemeText() {
+        if (font_) DeleteObject(font_);
+        if (theme_) CloseThemeData(theme_);
+    }
+    ThemeText(const ThemeText&) = delete;
+    ThemeText& operator=(const ThemeText&) = delete;
+
+    bool Valid() const { return theme_ && font_; }   // no theme engine in high contrast mode
+
+    SIZE Measure(const std::wstring& s) const {
+        SIZE size{};
+        HDC dc = CreateCompatibleDC(nullptr);
+        HGDIOBJ old = SelectObject(dc, font_);
+        GetTextExtentPoint32W(dc, s.c_str(), (int)s.size(), &size);
+        SelectObject(dc, old);
+        DeleteDC(dc);
+        return size;
+    }
+
+    // dc holds a transparent top-down 32-bit bitmap of w x h pixels.
+    void Draw(HDC dc, int x, int y, int w, int h, const std::wstring& s, COLORREF color) const {
+        HGDIOBJ old = SelectObject(dc, font_);
+        DTTOPTS o{ sizeof(o) };
+        o.dwFlags = DTT_COMPOSITED | DTT_TEXTCOLOR;
+        o.crText = color;
+        RECT r{ x, y, w, h };
+        DrawThemeTextEx(theme_, dc, 0, 0, s.c_str(), -1, DT_SINGLELINE | DT_LEFT | DT_TOP | DT_NOPREFIX, &r, &o);
+        SelectObject(dc, old);
+    }
+
+private:
+    HTHEME theme_;
+    HFONT  font_;
+};
+
+static ComPtr<IDWriteFactory> g_dwrite;
+static ComPtr<ID2D1Factory>   g_d2d;
+
+// Windows 11 clock: Segoe UI Variable at the optical size of its point size (12 px = 9 pt). Plain Segoe UI where
+// the variable font does not exist (Windows 10), or when asked for.
+static ComPtr<IDWriteTextFormat> ClockFormat(float px, bool variable) {
+    ComPtr<IDWriteTextFormat> format;
+    ComPtr<IDWriteFactory6> factory6;
+    ComPtr<IDWriteFontCollection2> fonts;
+    UINT32 index = 0;
+    BOOL found = FALSE;
+    if (variable && SUCCEEDED(g_dwrite.As(&factory6)) &&
+        SUCCEEDED(factory6->GetSystemFontCollection(FALSE, DWRITE_FONT_FAMILY_MODEL_TYPOGRAPHIC, &fonts)) &&
+        SUCCEEDED(fonts->FindFamilyName(L"Segoe UI Variable", &index, &found)) && found) {
+        const DWRITE_FONT_AXIS_VALUE axes[] = { { DWRITE_FONT_AXIS_TAG_OPTICAL_SIZE, px * 0.75f },
+                                                { DWRITE_FONT_AXIS_TAG_WEIGHT, 400.f } };
+        ComPtr<IDWriteTextFormat3> format3;
+        if (SUCCEEDED(factory6->CreateTextFormat(L"Segoe UI Variable", nullptr, axes, ARRAYSIZE(axes), px, L"en-us", &format3))) {
+            format3->SetAutomaticFontAxes(DWRITE_AUTOMATIC_FONT_AXES_NONE);
+            format = format3;
+        }
+    }
+    if (!format)
+        g_dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                   DWRITE_FONT_STRETCH_NORMAL, px, L"en-us", &format);
+    return format;
+}
+
+static ComPtr<IDWriteTextLayout> ClockLayout(IDWriteTextFormat* format, const std::wstring& s) {
+    ComPtr<IDWriteTextLayout> layout;
+    if (!format || FAILED(g_dwrite->CreateTextLayout(s.c_str(), (UINT32)s.size(), format, 4096.f, 256.f, &layout)))
+        return nullptr;
+    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    ComPtr<IDWriteTypography> typography;   // fixed-width digits, like the clock
+    if (SUCCEEDED(g_dwrite->CreateTypography(&typography))) {
+        typography->AddFontFeature({ DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1 });
+        layout->SetTypography(typography.Get(), { 0, (UINT32)s.size() });
+    }
+    return layout;
+}
+
+// Draws a layout with its top left corner at pixel (x, y) of the w x h bitmap selected in dc.
+static bool DrawClockLayout(HDC dc, int w, int h, UINT dpi, int x, int y, IDWriteTextLayout* layout, COLORREF color) {
+    const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,   // no GPU driver to load
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), (float)dpi, (float)dpi);
+    ComPtr<ID2D1DCRenderTarget> target;
+    ComPtr<ID2D1SolidColorBrush> brush;
+    const RECT r{ 0, 0, w, h };
+    if (!g_d2d && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, g_d2d.GetAddressOf()))) return false;
+    if (FAILED(g_d2d->CreateDCRenderTarget(&props, &target)) || FAILED(target->BindDC(dc, &r))) return false;
+    const D2D1_COLOR_F c = D2D1::ColorF(GetRValue(color) / 255.f, GetGValue(color) / 255.f, GetBValue(color) / 255.f);
+    if (FAILED(target->CreateSolidColorBrush(c, &brush))) return false;
+    target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    target->BeginDraw();
+    target->DrawTextLayout(D2D1::Point2F(x * 96.f / dpi, y * 96.f / dpi), layout, brush.Get());
+    return SUCCEEDED(target->EndDraw());
+}
+
+// Builds the label of state st in the current Windows theme: right-aligned in a box of fixed size, with the
+// clickable area already in it. false = it could not be drawn (the Default look is used instead).
+static bool BuildClockLabel(State st, UINT dpi, bool light, ClockLabel& out) {
+    const float scale = dpi / 96.f;
+    const float px = kClockPx[g_cfg.size];
+    COLORREF color = g_labelColor[st];
+    if (light && color == RGB(255, 255, 255)) color = RGB(0, 0, 0);   // white is the clock's color on a dark taskbar
+
+    std::unique_ptr<ThemeText> gdi;
+    if (g_cfg.theme == TH_WIN10) {
+        gdi = std::make_unique<ThemeText>(px * scale);
+        if (!gdi->Valid()) gdi.reset();   // DirectWrite with Segoe UI instead
+    }
+    ComPtr<IDWriteTextFormat> format;
+    if (!gdi) {
+        if (!g_dwrite && FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                                    reinterpret_cast<IUnknown**>(g_dwrite.GetAddressOf()))))
+            return false;
+        format = ClockFormat(px, g_cfg.theme == TH_WIN11);
+    }
+
+    ComPtr<IDWriteTextLayout> layout;   // of the state to show
+    SIZE widest{}, shown{};
+    for (int i = 0; i < ST_COUNT; ++i) {
+        SIZE size{};
+        if (gdi) {
+            size = gdi->Measure(g_labelText[i]);
+        } else {
+            ComPtr<IDWriteTextLayout> l = ClockLayout(format.Get(), g_labelText[i]);
+            DWRITE_TEXT_METRICS m{};
+            if (!l || FAILED(l->GetMetrics(&m))) return false;
+            size = { (LONG)std::ceil(m.widthIncludingTrailingWhitespace * scale), (LONG)std::ceil(m.height * scale) };
+            if (i == st) layout = l;
+        }
+        widest.cx = std::max(widest.cx, size.cx);
+        widest.cy = std::max(widest.cy, size.cy);
+        if (i == st) shown = size;
+    }
+
+    const int pad = (int)std::lround(2 * scale);
+    const int W = widest.cx + 2 * pad, H = widest.cy + 2 * pad;
+    const int x = W - pad - shown.cx, y = pad;
+
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = W;
+    bi.bmiHeader.biHeight = -H;  // top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP dib = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);   // starts fully transparent
+    bool ok = dib && bits;
+    if (ok) {
+        HGDIOBJ old = SelectObject(dc, dib);
+        if (gdi) gdi->Draw(dc, x, y, W, H, g_labelText[st], color);
+        else     ok = DrawClockLayout(dc, W, H, dpi, x, y, layout.Get(), color);
+        GdiFlush();
+        if (ok) out.px.assign((const BYTE*)bits, (const BYTE*)bits + (size_t)W * H * 4);
+        SelectObject(dc, old);
+    }
+    if (dib) DeleteObject(dib);
+    DeleteDC(dc);
+    if (!ok) return false;
+
+    // Alpha = 0: clicks go through. Alpha = 1 around the displayed text: invisible but clickable.
+    for (int row = 0; row < H; ++row)
+        for (int col = std::max(0, x - pad); col < W; ++col) {
+            BYTE& alpha = out.px[((size_t)row * W + col) * 4 + 3];
+            if (alpha == 0) alpha = 1;
+        }
+    out.W = W;
+    out.H = H;
+    return true;
+}
+
 // ---------------------------------------------------------------- window
 
 static HWND          g_hwnd = nullptr;
@@ -1311,7 +1529,13 @@ static void Render(int right, int y) {
     GraphicsPath path;
     int W = 0, H = 0;
     float outline = 0;
-    BuildLabel(g_state, dpi, path, W, H, outline);
+    ClockLabel clock;   // Windows 10 / 11 themes (stays empty with the Default look)
+    if (g_cfg.theme != TH_DEFAULT && BuildClockLabel(g_state, dpi, TaskbarIsLight(), clock)) {
+        W = clock.W;
+        H = clock.H;
+    } else {
+        BuildLabel(g_state, dpi, path, W, H, outline);
+    }
     const int x = right - W;
 
     HDC screen = GetDC(nullptr);
@@ -1327,7 +1551,9 @@ static void Render(int right, int y) {
     HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
     if (dib && bits) {
         HGDIOBJ old = SelectObject(mem, dib);
-        {
+        if (!clock.px.empty()) {
+            memcpy(bits, clock.px.data(), clock.px.size());
+        } else {
             Bitmap bmp(W, H, W * 4, PixelFormat32bppPARGB, (BYTE*)bits);
             Graphics g(&bmp);
             // Alpha = 0: clicks go through (the box is as wide as the longest text and may cover
@@ -1364,6 +1590,12 @@ static int RenderPreview(const wchar_t* file) {
     int W = 0, H = 0;
     float outline = 0;
     BuildLabel(ST_ALL, dpi, probe, W, H, outline);
+    ClockLabel clock;
+    const bool themed = g_cfg.theme != TH_DEFAULT && BuildClockLabel(ST_ALL, dpi, false, clock);
+    if (themed) {
+        W = clock.W;
+        H = clock.H;
+    }
     Bitmap out(W * 2, H * ST_COUNT, PixelFormat32bppARGB);
     Graphics g(&out);
     SolidBrush dark(Color(255, 30, 30, 30)), light(Color(255, 235, 235, 235));
@@ -1371,6 +1603,12 @@ static int RenderPreview(const wchar_t* file) {
     g.FillRectangle(&light, W, 0, W, H * ST_COUNT);
     for (int st = 0; st < ST_COUNT; ++st)
         for (int c = 0; c < 2; ++c) {
+            if (themed) {   // left: on a dark taskbar, right: on a light one
+                BuildClockLabel((State)st, dpi, c == 1, clock);
+                Bitmap label(W, H, W * 4, PixelFormat32bppPARGB, clock.px.data());
+                g.DrawImage(&label, c * W, st * H, W, H);
+                continue;
+            }
             GraphicsPath p;
             BuildLabel((State)st, dpi, p, W, H, outline);
             Matrix m;
@@ -1605,6 +1843,7 @@ static void Tick() {
 static void ShowMenu() {
     HMENU m = CreatePopupMenu();
     HMENU mSize = CreatePopupMenu();
+    HMENU mTheme = CreatePopupMenu();
     HMENU mSrc = CreatePopupMenu();
 
     // At the top, separated from the rest: only when both versions are known and a newer one is published.
@@ -1624,6 +1863,9 @@ static void ShowMenu() {
     AppendMenuW(m, MF_STRING, ID_RESMON, L"Open Resource Monitor");   // its CPU tab shows each core, parked or not
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g_cfg.locked ? MF_CHECKED : 0), ID_LOCK, L"Lock position");
+    for (int i = 0; i < TH_COUNT; ++i) AppendMenuW(mTheme, MF_STRING, ID_THEME0 + i, kThemeNames[i]);
+    CheckMenuRadioItem(mTheme, ID_THEME0, ID_THEME0 + TH_COUNT - 1, ID_THEME0 + g_cfg.theme, MF_BYCOMMAND);
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)mTheme, L"Theme");
     AppendMenuW(mSize, MF_STRING, ID_SIZE0, L"Small");
     AppendMenuW(mSize, MF_STRING, ID_SIZE1, L"Medium");
     AppendMenuW(mSize, MF_STRING, ID_SIZE2, L"Large");
@@ -1670,6 +1912,11 @@ static void ShowMenu() {
     case ID_LOCK:
         g_cfg.locked = !g_cfg.locked;
         SaveSettings();
+        break;
+    case ID_THEME0 + TH_DEFAULT: case ID_THEME0 + TH_WIN10: case ID_THEME0 + TH_WIN11:
+        g_cfg.theme = (int)cmd - ID_THEME0;
+        SaveSettings();
+        RenderInPlace();
         break;
     case ID_SIZE0: case ID_SIZE1: case ID_SIZE2:
         g_cfg.size = (int)cmd - ID_SIZE0;
@@ -1792,6 +2039,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (r->gpuDone)  g_gpu = r->gpu;
         return 0;
     }
+
+    case WM_SETTINGCHANGE:
+        if (g_cfg.theme != TH_DEFAULT && lp && wcscmp((const wchar_t*)lp, L"ImmersiveColorSet") == 0)
+            RenderInPlace();   // light / dark taskbar switched
+        break;
 
     case WM_DPICHANGED:
         RenderInPlace();  // moved to another screen: redraw at the new scale, without moving

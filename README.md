@@ -33,7 +33,11 @@ on a single monitor.
   widget steps aside.
 - **Your words, your colors**: rename every state and pick its color in a small text file. Changes show up
   instantly. Three text sizes.
-- **Featherweight**: one ~260 KB native exe, no runtime to install, no admin rights, about 0.02 % of one CPU core
+- **Blends into your taskbar** (optional): the *Default* theme is bold outlined text, readable over anything.
+  The *Windows 10* and *Windows 11* themes use the taskbar clock's own font, size and smoothing, without outline:
+  *Medium* is the clock's size, *Small* and *Large* one step down and up. Their white text turns black on a light
+  taskbar. The match was checked at 100 % display scaling with a dark taskbar.
+- **Featherweight**: one ~280 KB native exe, no runtime to install, no admin rights, about 0.02 % of one CPU core
   and ~5 MB of RAM. It never steals focus and has no taskbar button.
 
 ## Install
@@ -50,13 +54,15 @@ Don't want it at startup? Untick **Start with Windows** in its right-click menu.
 
 - **Drag** the text to move it.
 - **Right-click** for the menu: open Resource Monitor (its *CPU* tab shows every core, parked or not), lock
-  position, text size, edit settings, start with Windows, diagnostics, exit, and driver updates when available.
+  position, theme, text size, edit settings, start with Windows, diagnostics, exit, and driver updates when available.
 - **Left-click** (position locked) to open the matching Windows settings page.
 
 Labels and settings live in one file, `%APPDATA%\CcdParkWidget\settings.ini`: right-click → **Edit settings…**
 opens it, and changes apply as soon as you save. Labels are under `[Labels]`, colors under `[Colors]` as
 `#RRGGBB`. App exceptions go in `HideOver`, separated by `;` (for example `HideOver=vmconnect.exe;mstsc.exe` to
 add Remote Desktop).
+
+The theme is `Theme`: `Default`, `Windows10` or `Windows11` (also in the right-click menu).
 
 ## Privacy
 

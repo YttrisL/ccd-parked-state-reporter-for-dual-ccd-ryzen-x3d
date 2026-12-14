@@ -12,7 +12,7 @@ if not defined VSDIR (
 call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1 || exit /b 1
 cd /d "%~dp0"
 cl /nologo /std:c++17 /O1 /MT /EHsc /W4 /utf-8 /DUNICODE /D_UNICODE CcdParkWidget.cpp ^
-   /link /SUBSYSTEM:WINDOWS /DELAYLOAD:pdh.dll /DELAYLOAD:winhttp.dll /DELAYLOAD:setupapi.dll delayimp.lib ^
+   /link /SUBSYSTEM:WINDOWS /DELAYLOAD:pdh.dll /DELAYLOAD:winhttp.dll /DELAYLOAD:setupapi.dll /DELAYLOAD:uxtheme.dll /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll delayimp.lib ^
    /MANIFEST:EMBED /MANIFESTUAC:"level='asInvoker' uiAccess='false'" ^
    /OUT:CcdParkWidget.exe || exit /b 1
 del /q CcdParkWidget.obj 2>nul
